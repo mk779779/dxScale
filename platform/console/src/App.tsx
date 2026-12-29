@@ -1,0 +1,1846 @@
+import {
+  useEffect,
+  useRef,
+  useId,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
+import {
+  ApiError,
+  LOCAL_ADMIN,
+  openLocalAdminSession,
+  artifactBlob,
+  boundedEvents,
+  can,
+  request,
+  segment,
+  streamEvents,
+  terminalStatus,
+  type ExecutionEvent,
+} from "./api";
+import {
+  defaultLimits,
+  versionLimits,
+  immutableImage,
+  type Limits,
+} from "./forms";
+import type {
+  Agent,
+  Artifact,
+  Overview,
+  Page,
+  Run,
+  Session,
+  Version,
+} from "./types";
+type Route = { page: string; id?: string };
+const pages = ["Overview", "Agents", "Runs", "Sessions", "Settings"];
+const money = (value: unknown) =>
+  value === null || value === undefined ? "Unknown" : `$${String(value)}`;
+const date = (value: string | null | undefined) =>
+  value ? new Date(value).toLocaleString() : "Unavailable";
+const json = (value: unknown) => JSON.stringify(value, null, 2);
+function readRoute(): Route {
+  const [page = "overview", id] = location.hash.slice(1).split("/");
+  let decoded: string | undefined;
+  try {
+    decoded = id ? decodeURIComponent(id) : undefined;
+  } catch {
+    decoded = undefined;
+  }
+  return {
+    page: pages.some((x) => x.toLowerCase() === page) ? page : "overview",
+    id: decoded,
+  };
+}
+function go(page: string, id?: string) {
+  location.hash = `${page}${id ? `/${encodeURIComponent(id)}` : ""}`;
+}
+function useData<T>(key: string, path: string, revision = 0) {
+  const [data, setData] = useState<T>();
+  const [error, setError] = useState<Error>();
+  const [loading, setLoading] = useState(true);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    setData(undefined);
+    setError(undefined);
+    setLoading(true);
+    if (!key) {
+      setLoading(false);
+      return () => controller.abort();
+    }
+    request<T>(key, path, { signal: controller.signal })
+      .then((value) => {
+        if (!controller.signal.aborted) setData(value);
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) setError(e);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [key, path, revision, retry]);
+  return { data, error, loading, retry: () => setRetry((x) => x + 1) };
+}
+function Failure({ error, retry }: { error?: Error; retry?: () => void }) {
+  return error ? (
+    <div className="notice error" role="alert">
+      <strong>
+        {error instanceof ApiError && error.status === 403
+          ? "Access restricted"
+          : "Unable to complete request"}
+      </strong>
+      <p>{error.message}</p>
+      {retry && <button onClick={retry}>Retry</button>}
+    </div>
+  ) : null;
+}
+function Empty({ children }: { children: ReactNode }) {
+  return (
+    <div className="empty">
+      <span className="empty-symbol">◇</span>
+      <p>{children}</p>
+    </div>
+  );
+}
+function Loading() {
+  return (
+    <div className="loading" role="status">
+      Loading platform data<span>···</span>
+    </div>
+  );
+}
+function Id({ value }: { value: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <span className="identifier">
+      <code title={value}>{value}</code>
+      <button
+        className="copy"
+        aria-label={`Copy ${value}`}
+        onClick={() => {
+          navigator.clipboard
+            .writeText(value)
+            .then(() => {
+              setCopied(true);
+              setTimeout(() => setCopied(false), 1500);
+            })
+            .catch(() => setCopied(false));
+        }}
+      >
+        {copied ? "✓" : "⧉"}
+      </button>
+    </span>
+  );
+}
+function Status({ run }: { run: Run }) {
+  return (
+    <span className={`status ${run.status}`}>
+      <i />
+      {run.cancel_requested && !terminalStatus(run.status)
+        ? "Cancellation requested"
+        : run.status}
+    </span>
+  );
+}
+function Title({
+  eyebrow,
+  title,
+  description,
+  actions,
+}: {
+  eyebrow?: string;
+  title: string;
+  description?: string;
+  actions?: ReactNode;
+}) {
+  return (
+    <div className="page-title">
+      <div>
+        {eyebrow && <div className="eyebrow">{eyebrow}</div>}
+        <h1>{title}</h1>
+        {description && <p>{description}</p>}
+      </div>
+      <div className="actions">{actions}</div>
+    </div>
+  );
+}
+function Link({
+  page,
+  id,
+  children,
+}: {
+  page: string;
+  id?: string;
+  children: ReactNode;
+}) {
+  return (
+    <a href={`#${page}${id ? `/${encodeURIComponent(id)}` : ""}`}>{children}</a>
+  );
+}
+function RunTable({ runs }: { runs: Run[] }) {
+  return !runs.length ? (
+    <Empty>No runs yet. Launch a task when you’re ready.</Empty>
+  ) : (
+    <div className="table-scroll">
+      <table>
+        <thead>
+          <tr>
+            <th>Run / task</th>
+            <th>Status</th>
+            <th>Agent</th>
+            <th>Created</th>
+            <th>Cost</th>
+          </tr>
+        </thead>
+        <tbody>
+          {runs.map((run) => (
+            <tr key={run.id}>
+              <td>
+                <Link page="runs" id={run.id}>
+                  <span className="resource-name">
+                    {run.task_preview || run.id}
+                  </span>
+                </Link>
+                <Id value={run.id} />
+              </td>
+              <td>
+                <Status run={run} />
+              </td>
+              <td>
+                {run.agent_id ? (
+                  <Link page="agents" id={run.agent_id}>
+                    {run.agent_name || run.agent_id}
+                  </Link>
+                ) : (
+                  <code>{run.agent_version_id}</code>
+                )}
+              </td>
+              <td className="muted nowrap">{date(run.created_at)}</td>
+              <td className="nowrap">
+                {money(run.cost_usd)}
+                {run.cost_status === "unknown" && (
+                  <small>Reservation may be held</small>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+export function App() {
+  const [key, setKey] = useState("");
+  const [localAdmin] = useState(
+    () =>
+      document
+        .querySelector('meta[name="dxscale-auth"]')
+        ?.getAttribute("content") === "local-admin",
+  );
+  const [openingError, setOpeningError] = useState<Error>();
+  const [openingWorkspace, setOpeningWorkspace] = useState(localAdmin);
+  const enterWorkspace = () => {
+    setOpeningError(undefined);
+    setOpeningWorkspace(true);
+    openLocalAdminSession()
+      .then(() => setKey(LOCAL_ADMIN))
+      .catch((error) => setOpeningError(error as Error))
+      .finally(() => setOpeningWorkspace(false));
+  };
+  useEffect(() => {
+    if (!localAdmin) return;
+    let active = true;
+    openLocalAdminSession()
+      .then(() => {
+        if (active) setKey(LOCAL_ADMIN);
+      })
+      .catch((error) => {
+        if (active) setOpeningError(error as Error);
+      })
+      .finally(() => {
+        if (active) setOpeningWorkspace(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [localAdmin]);
+  const [theme, setTheme] = useState("dark");
+  const [route, setRoute] = useState(readRoute);
+  const [revision, setRevision] = useState(0);
+  const [modal, setModal] = useState<"deploy" | "launch" | null>(null);
+  useEffect(() => {
+    const changed = () => setRoute(readRoute());
+    window.addEventListener("hashchange", changed);
+    return () => window.removeEventListener("hashchange", changed);
+  }, []);
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
+  const overview = useData<Overview>(key, "/v1/console/overview", revision);
+  const disconnect = () => {
+    setKey("");
+    setModal(null);
+    setRevision((x) => x + 1);
+    go("overview");
+  };
+  if (!key && localAdmin)
+    return (
+      <div className="connect-shell">
+        <div className="wordmark">
+          <span className="logo">◭</span> dxScale
+        </div>
+        <section className="panel">
+          <h1>
+            {openingWorkspace
+              ? "Opening your workspace…"
+              : "Workspace unavailable"}
+          </h1>
+          {openingWorkspace ? (
+            <Loading />
+          ) : (
+            <>
+              <Failure error={openingError} />
+              <button className="primary" onClick={enterWorkspace}>
+                Retry
+              </button>
+            </>
+          )}
+        </section>
+      </div>
+    );
+  if (!key)
+    return (
+      <div className="connect-shell">
+        <div className="wordmark">
+          <span className="logo">◭</span> dxScale{" "}
+          <span className="tag">CONSOLE</span>
+        </div>
+        <Connect onConnect={setKey} />
+        <p className="connect-footer">
+          Your infrastructure. Your agents. One control plane.
+        </p>
+        <button
+          className="theme-corner"
+          onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+        >
+          {theme === "dark" ? "☀ Light" : "☾ Dark"}
+        </button>
+      </div>
+    );
+  const tenant = overview.data?.tenant;
+  const roles = tenant?.roles || [];
+  return (
+    <div className="app">
+      <header>
+        <a className="wordmark" href="#overview">
+          <span className="logo">◭</span> dxScale
+        </a>
+        <span className="slash">/</span>
+        <span className="tenant-name">{tenant?.name || "Workspace"}</span>
+        <span className="tag">PLATFORM</span>
+        <div className="header-right">
+          <span className="connection">
+            <i />
+            {overview.error ? "Connection issue" : "Connected"}
+          </span>
+          <button
+            aria-label="Toggle color theme"
+            onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+          >
+            {theme === "dark" ? "☀" : "☾"}
+          </button>
+          {localAdmin ? (
+            <button
+              onClick={() => {
+                overview.retry();
+                setRevision((x) => x + 1);
+              }}
+            >
+              Refresh workspace
+            </button>
+          ) : (
+            <button onClick={disconnect}>Disconnect</button>
+          )}
+        </div>
+      </header>
+      <nav aria-label="Primary navigation">
+        {pages.map((page) => (
+          <a
+            key={page}
+            className={route.page === page.toLowerCase() ? "active" : ""}
+            href={`#${page.toLowerCase()}`}
+          >
+            {page}
+          </a>
+        ))}
+      </nav>
+      <main key={key}>
+        <div className="workspace-bar">
+          <span>
+            WORKSPACE{" "}
+            <span className="muted">/ {tenant?.name || "Authenticating"}</span>
+          </span>
+          <span>{roles.join(" · ") || "Checking permissions"}</span>
+        </div>
+        {overview.error && (
+          <Failure error={overview.error} retry={overview.retry} />
+        )}
+        {route.page === "overview" && (
+          <>
+            <Title
+              title="Overview"
+              description="Your agent infrastructure, at a glance."
+              actions={
+                <>
+                  <button
+                    onClick={() => {
+                      overview.retry();
+                      setRevision((x) => x + 1);
+                    }}
+                  >
+                    ↻ Refresh
+                  </button>
+                  <button
+                    disabled={!can(roles, "deployer")}
+                    onClick={() => setModal("deploy")}
+                  >
+                    Deploy agent
+                  </button>
+                  <button
+                    className="primary"
+                    disabled={!can(roles, "runner")}
+                    onClick={() => setModal("launch")}
+                  >
+                    ＋ Launch run
+                  </button>
+                </>
+              }
+            />
+            {overview.loading && <Loading />}
+            {overview.data && <OverviewView data={overview.data} />}
+          </>
+        )}
+        {route.page === "agents" &&
+          (route.id ? (
+            <AgentDetail
+              key={route.id}
+              apiKey={key}
+              id={route.id}
+              revision={revision}
+              deploy={() => setModal("deploy")}
+              allowed={can(roles, "deployer")}
+            />
+          ) : (
+            <Agents
+              apiKey={key}
+              revision={revision}
+              deploy={() => setModal("deploy")}
+              allowed={can(roles, "deployer")}
+            />
+          ))}
+        {route.page === "runs" &&
+          (route.id ? (
+            <RunDetail
+              key={route.id}
+              apiKey={key}
+              id={route.id}
+              allowed={can(roles, "runner")}
+            />
+          ) : (
+            <Runs
+              apiKey={key}
+              revision={revision}
+              launch={() => setModal("launch")}
+              allowed={can(roles, "runner")}
+            />
+          ))}
+        {route.page === "sessions" &&
+          (route.id ? (
+            <SessionDetail key={route.id} apiKey={key} id={route.id} />
+          ) : (
+            <Sessions apiKey={key} />
+          ))}
+        {route.page === "settings" && (
+          <>
+            <Title
+              title="Settings"
+              description="Workspace identity and platform access."
+            />
+            {tenant ? (
+              <div className="panel settings">
+                <h2>Tenant</h2>
+                <dl>
+                  <dt>Name</dt>
+                  <dd>{tenant.name}</dd>
+                  <dt>Tenant ID</dt>
+                  <dd>
+                    <Id value={tenant.id} />
+                  </dd>
+                  <dt>Roles</dt>
+                  <dd>{tenant.roles.join(", ")}</dd>
+                  <dt>Allowed tools</dt>
+                  <dd>{tenant.allowed_tools.join(", ") || "None"}</dd>
+                  <dt>Concurrent runs</dt>
+                  <dd>
+                    {tenant.active_runs} / {tenant.concurrency_limit}
+                  </dd>
+                </dl>
+                <h2>Connection security</h2>
+                <p>
+                  Your API key is held in browser memory for this connection.
+                  Reloading or disconnecting clears it. All requests use the
+                  current origin.
+                </p>
+                <button onClick={disconnect}>Disconnect workspace</button>
+              </div>
+            ) : (
+              <Loading />
+            )}
+          </>
+        )}
+        <footer>
+          <span>dxScale Console</span>
+          <span>Execution, with visibility.</span>
+        </footer>
+      </main>
+      {modal && tenant && (
+        <Modal
+          title={modal === "deploy" ? "Deploy an agent" : "Launch a run"}
+          close={() => setModal(null)}
+        >
+          {modal === "deploy" ? (
+            <Deploy
+              apiKey={key}
+              initialAgent={route.page === "agents" ? route.id : undefined}
+              tools={tenant.allowed_tools}
+              complete={(id) => {
+                setRevision((x) => x + 1);
+                overview.retry();
+                setModal(null);
+                go("agents", id);
+              }}
+            />
+          ) : (
+            <Launch
+              apiKey={key}
+              complete={(id) => {
+                setRevision((x) => x + 1);
+                overview.retry();
+                setModal(null);
+                go("runs", id);
+              }}
+            />
+          )}
+        </Modal>
+      )}
+    </div>
+  );
+}
+function Connect({ onConnect }: { onConnect: (key: string) => void }) {
+  const [value, setValue] = useState("");
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<Error>();
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    setPending(true);
+    setError(undefined);
+    try {
+      await request(value.trim(), "/v1/console/overview");
+      onConnect(value.trim());
+      setValue("");
+    } catch (e) {
+      setError(e as Error);
+    } finally {
+      setPending(false);
+    }
+  };
+  return (
+    <form className="connect-card" onSubmit={submit}>
+      <span className="eyebrow">DEVELOPER PLATFORM</span>
+      <h1>Build. Run. Observe.</h1>
+      <p>Connect your workspace to manage agents and follow every execution.</p>
+      <label htmlFor="api-key">Tenant API key</label>
+      <input
+        id="api-key"
+        name="tenant-key"
+        type="password"
+        autoComplete="off"
+        spellCheck={false}
+        placeholder="Enter your API key"
+        required
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+      />
+      <p className="hint">
+        Held only in memory. Cleared when you disconnect or reload.
+      </p>
+      <Failure error={error} />
+      <button className="primary" disabled={pending || !value.trim()}>
+        {pending ? "Connecting…" : "Connect workspace →"}
+      </button>
+      <div className="secure-note">
+        <span>⌁</span> Same-origin connection · tenant-scoped access
+      </div>
+    </form>
+  );
+}
+function OverviewView({ data }: { data: Overview }) {
+  const { tenant, counts } = data;
+  return (
+    <>
+      <div className="metrics">
+        {(["Agents", "Versions", "Sessions", "Runs"] as const).map((label) => (
+          <div className="metric" key={label}>
+            <span>{label}</span>
+            <strong>
+              {counts[label.toLowerCase() as keyof typeof counts]}
+            </strong>
+            <small>Current workspace</small>
+          </div>
+        ))}
+      </div>
+      <div className="overview-grid">
+        <section className="panel">
+          <div className="panel-heading">
+            <h2>Run activity</h2>
+            <Link page="runs">View runs ↗</Link>
+          </div>
+          <div className="state-grid">
+            {Object.entries(data.run_states).map(([state, count]) => (
+              <div key={state}>
+                <span className={`status ${state}`}>
+                  <i />
+                  {state}
+                </span>
+                <strong>{count}</strong>
+              </div>
+            ))}
+          </div>
+          <div className="capacity">
+            <span>Active concurrency</span>
+            <strong>
+              {tenant.active_runs}{" "}
+              <span className="muted">/ {tenant.concurrency_limit}</span>
+            </strong>
+          </div>
+          <progress
+            max={Math.max(tenant.concurrency_limit, 1)}
+            value={tenant.active_runs}
+          />
+        </section>
+        <section className="panel">
+          <div className="panel-heading">
+            <h2>Workspace budget</h2>
+            <span className="tag">USD</span>
+          </div>
+          <div className="budget-row">
+            <span>Recorded spend</span>
+            <strong>{money(tenant.spent_usd)}</strong>
+          </div>
+          <div className="budget-row">
+            <span>Held reservations</span>
+            <strong>{money(tenant.reserved_usd)}</strong>
+          </div>
+          <div className="budget-row">
+            <span>Budget limit</span>
+            <strong>{money(tenant.budget_usd)}</strong>
+          </div>
+          <p className="hint">
+            Reservations are separate from recorded spend. Unknown execution
+            cost remains unknown.
+          </p>
+        </section>
+      </div>
+      <section className="panel flush">
+        <div className="panel-heading">
+          <h2>Recent runs</h2>
+          <span className="muted">Newest by creation time</span>
+        </div>
+        <RunTable runs={data.recent_runs} />
+      </section>
+      <div className="notice">
+        <strong>Live platform data</strong>
+        <p>
+          Historical trends and uptime metrics are unavailable. Counts reflect
+          the current tenant.
+        </p>
+      </div>
+    </>
+  );
+}
+function Pager({
+  next,
+  back,
+  advance,
+}: {
+  next: string | null | undefined;
+  back: () => void;
+  advance: () => void;
+}) {
+  return (
+    <div className="pager">
+      <span>25 per page · ID descending</span>
+      <button onClick={back}>First page</button>
+      <button disabled={!next} onClick={advance}>
+        Next page →
+      </button>
+    </div>
+  );
+}
+function Agents({
+  apiKey,
+  revision,
+  deploy,
+  allowed,
+}: {
+  apiKey: string;
+  revision: number;
+  deploy: () => void;
+  allowed: boolean;
+}) {
+  const [q, setQ] = useState("");
+  const [query, setQuery] = useState("");
+  const [cursor, setCursor] = useState("");
+  const data = useData<Page<Agent>>(
+    apiKey,
+    `/v1/agents?limit=25&q=${encodeURIComponent(query)}${cursor ? `&after=${segment(cursor)}` : ""}`,
+    revision,
+  );
+  return (
+    <>
+      <Title
+        title="Agents"
+        description="Immutable deployments. Explicit capabilities."
+        actions={
+          <button className="primary" disabled={!allowed} onClick={deploy}>
+            ＋ Deploy agent
+          </button>
+        }
+      />
+      <form
+        className="filters"
+        onSubmit={(e) => {
+          e.preventDefault();
+          setQuery(q);
+          setCursor("");
+        }}
+      >
+        <input
+          aria-label="Search agents"
+          placeholder="Search agents by name…"
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+        />
+        <button>Search</button>
+      </form>
+      <Failure error={data.error} retry={data.retry} />
+      {data.loading && <Loading />}
+      {data.data && (
+        <>
+          <div className="agent-grid">
+            {data.data.items.map((agent) => (
+              <a
+                className="agent-card"
+                key={agent.id}
+                href={`#agents/${encodeURIComponent(agent.id)}`}
+              >
+                <span className="agent-icon">◈</span>
+                <h2>
+                  {agent.name}
+                  <span>↗</span>
+                </h2>
+                <code>{agent.id}</code>
+                <div>
+                  {agent.version_count} version
+                  {agent.version_count === 1 ? "" : "s"}{" "}
+                  <span className="muted">· Registered agent</span>
+                </div>
+              </a>
+            ))}
+          </div>
+          {!data.data.items.length && (
+            <Empty>No agents match this workspace or search.</Empty>
+          )}
+          <Pager
+            next={data.data.next_cursor}
+            back={() => setCursor("")}
+            advance={() => setCursor(data.data!.next_cursor!)}
+          />
+        </>
+      )}
+    </>
+  );
+}
+function AgentDetail({
+  apiKey,
+  id,
+  revision,
+  deploy,
+  allowed,
+}: {
+  apiKey: string;
+  id: string;
+  revision: number;
+  deploy: () => void;
+  allowed: boolean;
+}) {
+  const agent = useData<Agent>(apiKey, `/v1/agents/${segment(id)}`, revision);
+  const [cursor, setCursor] = useState("");
+  const versions = useData<Page<Version>>(
+    apiKey,
+    `/v1/agents/${segment(id)}/versions?limit=25${cursor ? `&after=${segment(cursor)}` : ""}`,
+    revision,
+  );
+  return (
+    <>
+      <Link page="agents">← Agents</Link>
+      <Title
+        eyebrow="AGENT"
+        title={agent.data?.name || "Agent details"}
+        actions={
+          <button disabled={!allowed} onClick={deploy}>
+            Deploy version
+          </button>
+        }
+      />
+      <Id value={id} />
+      <Failure error={agent.error} retry={agent.retry} />
+      <h2 className="section-title">
+        Versions{" "}
+        <span className="muted">{agent.data?.version_count ?? ""}</span>
+      </h2>
+      <Failure error={versions.error} retry={versions.retry} />
+      {versions.loading && <Loading />}
+      {versions.data && (
+        <>
+          {versions.data.items.map((version) => (
+            <section key={version.id} className="panel version">
+              <div className="panel-heading">
+                <Id value={version.id} />
+                <span className="tag">IMMUTABLE</span>
+              </div>
+              <dl>
+                <dt>Image</dt>
+                <dd>
+                  <code>{version.image}</code>
+                </dd>
+                <dt>Entrypoint</dt>
+                <dd>
+                  <code>{json(version.entrypoint)}</code>
+                </dd>
+                <dt>Allowed tools</dt>
+                <dd>{version.allowed_tools.join(", ") || "None"}</dd>
+                <dt>Capabilities</dt>
+                <dd>{json(version.manifest.capabilities || [])}</dd>
+                <dt>Limits</dt>
+                <dd>
+                  <pre>{json(version.manifest.limits || {})}</pre>
+                </dd>
+              </dl>
+              <details>
+                <summary>Full manifest</summary>
+                <pre>{json(version.manifest)}</pre>
+              </details>
+            </section>
+          ))}
+          {!versions.data.items.length && <Empty>No published versions.</Empty>}
+          <Pager
+            next={versions.data.next_cursor}
+            back={() => setCursor("")}
+            advance={() => setCursor(versions.data!.next_cursor!)}
+          />
+        </>
+      )}
+      <h2 className="section-title">Related runs</h2>
+      <RunList
+        apiKey={apiKey}
+        base={`agent_id=${segment(id)}`}
+        revision={revision}
+      />
+    </>
+  );
+}
+function Runs({
+  apiKey,
+  revision,
+  launch,
+  allowed,
+}: {
+  apiKey: string;
+  revision: number;
+  launch: () => void;
+  allowed: boolean;
+}) {
+  const [status, setStatus] = useState("");
+  const [agent, setAgent] = useState("");
+  const [session, setSession] = useState("");
+  const [query, setQuery] = useState("");
+  return (
+    <>
+      <Title
+        title="Runs"
+        description="Follow every task from queue to result."
+        actions={
+          <button className="primary" disabled={!allowed} onClick={launch}>
+            ＋ Launch run
+          </button>
+        }
+      />
+      <form
+        className="filters"
+        onSubmit={(e) => {
+          e.preventDefault();
+          setQuery(
+            new URLSearchParams({
+              ...(status ? { status } : {}),
+              ...(agent ? { agent_id: agent } : {}),
+              ...(session ? { session_id: session } : {}),
+            }).toString(),
+          );
+        }}
+      >
+        <select
+          aria-label="Run status"
+          value={status}
+          onChange={(e) => setStatus(e.target.value)}
+        >
+          <option value="">All statuses</option>
+          {["queued", "running", "completed", "failed", "cancelled"].map(
+            (s) => (
+              <option key={s}>{s}</option>
+            ),
+          )}
+        </select>
+        <input
+          aria-label="Filter agent ID"
+          placeholder="Agent ID"
+          value={agent}
+          onChange={(e) => setAgent(e.target.value)}
+        />
+        <input
+          aria-label="Filter session ID"
+          placeholder="Session ID"
+          value={session}
+          onChange={(e) => setSession(e.target.value)}
+        />
+        <button>Apply filters</button>
+      </form>
+      <RunList key={query} apiKey={apiKey} base={query} revision={revision} />
+    </>
+  );
+}
+function RunList({
+  apiKey,
+  base,
+  revision = 0,
+}: {
+  apiKey: string;
+  base: string;
+  revision?: number;
+}) {
+  const [cursor, setCursor] = useState("");
+  const data = useData<Page<Run>>(
+    apiKey,
+    `/v1/runs?limit=25${base ? `&${base}` : ""}${cursor ? `&after=${segment(cursor)}` : ""}`,
+    revision,
+  );
+  return (
+    <>
+      <Failure error={data.error} retry={data.retry} />
+      {data.loading && <Loading />}
+      {data.data && (
+        <>
+          <section className="panel flush">
+            <RunTable runs={data.data.items} />
+          </section>
+          <Pager
+            next={data.data.next_cursor}
+            back={() => setCursor("")}
+            advance={() => setCursor(data.data!.next_cursor!)}
+          />
+        </>
+      )}
+    </>
+  );
+}
+function Sessions({ apiKey }: { apiKey: string }) {
+  const [cursor, setCursor] = useState("");
+  const data = useData<Page<Session>>(
+    apiKey,
+    `/v1/sessions?limit=25${cursor ? `&after=${segment(cursor)}` : ""}`,
+  );
+  return (
+    <>
+      <Title
+        title="Sessions"
+        description="Execution context across compatible runs."
+      />
+      <Failure error={data.error} retry={data.retry} />
+      {data.loading && <Loading />}
+      {data.data && (
+        <>
+          <div className="panel flush table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Session</th>
+                  <th>Agent version</th>
+                  <th>Runs</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.data.items.map((s) => (
+                  <tr key={s.id}>
+                    <td>
+                      <Link page="sessions" id={s.id}>
+                        {s.id}
+                      </Link>
+                    </td>
+                    <td>
+                      <code>{s.agent_version_id || "Unassigned"}</code>
+                    </td>
+                    <td>{s.run_count}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {!data.data.items.length && <Empty>No sessions yet.</Empty>}
+          </div>
+          <Pager
+            next={data.data.next_cursor}
+            back={() => setCursor("")}
+            advance={() => setCursor(data.data!.next_cursor!)}
+          />
+        </>
+      )}
+    </>
+  );
+}
+function SessionDetail({ apiKey, id }: { apiKey: string; id: string }) {
+  const data = useData<Session>(apiKey, `/v1/sessions/${segment(id)}`);
+  return (
+    <>
+      <Link page="sessions">← Sessions</Link>
+      <Title eyebrow="SESSION" title="Session details" />
+      <Id value={id} />
+      <Failure error={data.error} retry={data.retry} />
+      {data.data && (
+        <div className="panel session-meta">
+          <dl>
+            <dt>Agent version</dt>
+            <dd>
+              <code>{data.data.agent_version_id || "Unassigned"}</code>
+            </dd>
+            <dt>Runs</dt>
+            <dd>{data.data.run_count}</dd>
+          </dl>
+        </div>
+      )}
+      <h2 className="section-title">Associated runs</h2>
+      <RunList apiKey={apiKey} base={`session_id=${segment(id)}`} />
+    </>
+  );
+}
+function RunDetail({
+  apiKey,
+  id,
+  allowed,
+}: {
+  apiKey: string;
+  id: string;
+  allowed: boolean;
+}) {
+  const data = useData<Run>(apiKey, `/v1/console/runs/${segment(id)}`);
+  const [run, setRun] = useState<Run>();
+  const [tab, setTab] = useState("Events");
+  const [events, setEvents] = useState<ExecutionEvent[]>([]);
+  const [streamState, setStreamState] = useState("Connecting");
+  const [q, setQ] = useState("");
+  const [follow, setFollow] = useState(true);
+  const [error, setError] = useState<Error>();
+  const [cancelling, setCancelling] = useState(false);
+  const bottom = useRef<HTMLDivElement>(null);
+  const downloads = useRef(new AbortController());
+  const [downloading, setDownloading] = useState<string>();
+  const artifacts = useData<Artifact[]>(
+    apiKey,
+    `/v1/runs/${segment(id)}/artifacts`,
+    run && terminalStatus(run.status) ? 1 : 0,
+  );
+  useEffect(() => {
+    setRun(data.data);
+  }, [data.data]);
+  useEffect(() => {
+    const controller = new AbortController();
+    setEvents([]);
+    setRun(undefined);
+    setError(undefined);
+    downloads.current = new AbortController();
+    void streamEvents(
+      apiKey,
+      id,
+      controller.signal,
+      (event) => setEvents((old) => boundedEvents(old, event)),
+      setStreamState,
+      async () => {
+        const value = await request<Run>(
+          apiKey,
+          `/v1/console/runs/${segment(id)}`,
+          { signal: controller.signal },
+        );
+        if (!controller.signal.aborted) setRun(value);
+        return terminalStatus(value.status);
+      },
+    );
+    const timer = setInterval(() => {
+      request<Run>(apiKey, `/v1/console/runs/${segment(id)}`, {
+        signal: controller.signal,
+      })
+        .then((value) => {
+          if (!controller.signal.aborted) setRun(value);
+        })
+        .catch(() => {});
+    }, 5000);
+    return () => {
+      controller.abort();
+      downloads.current.abort();
+      clearInterval(timer);
+    };
+  }, [apiKey, id]);
+  useEffect(() => {
+    if (follow && tab === "Events")
+      bottom.current?.scrollIntoView({ block: "nearest" });
+  }, [events, follow, tab]);
+  const cancel = async () => {
+    setCancelling(true);
+    setError(undefined);
+    try {
+      const acknowledgement = await request<Run>(
+        apiKey,
+        `/v1/runs/${segment(id)}/cancel`,
+        { method: "POST" },
+      );
+      setRun((previous) => {
+        // Cancellation returns a partial public envelope. Keep console detail,
+        // and do not regress a terminal state learned while the request was pending.
+        if (previous && terminalStatus(previous.status)) return previous;
+        return { ...data.data, ...previous, ...acknowledgement };
+      });
+    } catch (e) {
+      setError(e as Error);
+    } finally {
+      setCancelling(false);
+    }
+  };
+  const download = async (a: Artifact) => {
+    setDownloading(a.id);
+    setError(undefined);
+    try {
+      const blob = await artifactBlob(
+        apiKey,
+        id,
+        a.id,
+        downloads.current.signal,
+      );
+      if (downloads.current.signal.aborted) return;
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = a.filename.replace(/[\x00-\x1f/\\]/g, "_");
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) {
+      if (!downloads.current.signal.aborted) setError(e as Error);
+    } finally {
+      setDownloading(undefined);
+    }
+  };
+  const current = run || data.data;
+  return (
+    <>
+      <Link page="runs">← Runs</Link>
+      <Title
+        eyebrow="EXECUTION"
+        title="Run details"
+        actions={
+          <>
+            <button onClick={data.retry}>↻ Refresh</button>
+            {current && !terminalStatus(current.status) && (
+              <button
+                disabled={!allowed || cancelling || current.cancel_requested}
+                onClick={cancel}
+              >
+                {cancelling
+                  ? "Requesting…"
+                  : current.cancel_requested
+                    ? "Cancellation requested"
+                    : "Cancel run"}
+              </button>
+            )}
+          </>
+        }
+      />
+      <Id value={id} />
+      <Failure error={data.error} retry={data.retry} />
+      <Failure error={error} />
+      {!current && data.loading && <Loading />}
+      {current && (
+        <>
+          <div className="run-meta panel">
+            <div>
+              <span>Status</span>
+              <Status run={current} />
+            </div>
+            <div>
+              <span>Created</span>
+              <strong>{date(current.created_at)}</strong>
+            </div>
+            <div>
+              <span>Session</span>
+              <Link page="sessions" id={current.session_id}>
+                {current.session_id}
+              </Link>
+            </div>
+            <div>
+              <span>Cost</span>
+              <strong>
+                {money(current.result?.cost_usd ?? current.cost_usd)}
+              </strong>
+              {current.result?.budget_reservation === "held" && (
+                <small>Reservation held</small>
+              )}
+            </div>
+          </div>
+          <div className="tabs" role="tablist" aria-label="Run views">
+            {["Events", "Output", "Artifacts", "Configuration"].map((t) => (
+              <button
+                key={t}
+                role="tab"
+                aria-selected={t === tab}
+                onClick={() => setTab(t)}
+              >
+                {t}
+                {t === "Events" && <span>{events.length}</span>}
+              </button>
+            ))}
+          </div>
+          <section className="panel flush">
+            {tab === "Events" && (
+              <>
+                <div className="event-toolbar">
+                  <span className="connection">
+                    <i />
+                    {streamState}
+                  </span>
+                  <input
+                    aria-label="Search events"
+                    placeholder="Search events…"
+                    value={q}
+                    onChange={(e) => setQ(e.target.value)}
+                  />
+                  <button
+                    aria-pressed={follow}
+                    onClick={() => setFollow((x) => !x)}
+                  >
+                    {follow ? "↓ Following" : "Follow"}
+                  </button>
+                </div>
+                <div
+                  className="event-list"
+                  aria-label="Durable execution events"
+                >
+                  {events
+                    .filter((e) =>
+                      json(e).toLowerCase().includes(q.toLowerCase()),
+                    )
+                    .map((e) => (
+                      <div className="event" key={e.sequence}>
+                        <span className="event-number">{e.sequence}</span>
+                        <div>
+                          <div className="event-label">
+                            <strong>{e.type}</strong>
+                            <time>
+                              {e.timestamp || e.created_at
+                                ? date(e.timestamp || e.created_at)
+                                : "Timestamp unavailable"}
+                            </time>
+                          </div>
+                          <pre>{json(e.payload)}</pre>
+                        </div>
+                      </div>
+                    ))}
+                  {!events.length && (
+                    <Empty>No durable execution events received.</Empty>
+                  )}
+                  <div ref={bottom} />
+                </div>
+                <div className="event-footer">
+                  Most recent 1,000 events retained · reconnect resumes after
+                  the last sequence · durable events, not host stdout
+                </div>
+              </>
+            )}
+            {tab === "Output" && (
+              <div className="output">
+                <h2>Execution result</h2>
+                {current.result ? (
+                  <>
+                    <p>
+                      Safe error code:{" "}
+                      <code>{String(current.result.error_code || "None")}</code>
+                    </p>
+                    <pre>{json(current.result)}</pre>
+                  </>
+                ) : (
+                  <Empty>Result is not available yet.</Empty>
+                )}
+              </div>
+            )}
+            {tab === "Artifacts" && (
+              <div className="output">
+                <h2>Report artifacts</h2>
+                <Failure error={artifacts.error} retry={artifacts.retry} />
+                {artifacts.loading && <Loading />}
+                {artifacts.data?.map((a) => (
+                  <div className="artifact" key={a.id}>
+                    <div>
+                      <strong>{a.filename}</strong>
+                      <small>
+                        {a.media_type} · {a.size_bytes.toLocaleString()} bytes
+                      </small>
+                    </div>
+                    <button
+                      disabled={!!downloading}
+                      onClick={() => void download(a)}
+                    >
+                      {downloading === a.id ? "Downloading…" : "Download ↓"}
+                    </button>
+                  </div>
+                ))}
+                {artifacts.data?.length === 0 && (
+                  <Empty>No report artifacts for this run.</Empty>
+                )}
+                <p className="hint">
+                  Downloads use an authorized same-origin platform endpoint.
+                  Redirects are rejected; your browser does not contact object
+                  storage.
+                </p>
+              </div>
+            )}
+            {tab === "Configuration" && (
+              <div className="output">
+                <h2>Execution configuration</h2>
+                <dl>
+                  <dt>Agent version</dt>
+                  <dd>
+                    <Id value={current.agent_version_id} />
+                  </dd>
+                  <dt>Session</dt>
+                  <dd>
+                    <Link page="sessions" id={current.session_id}>
+                      {current.session_id}
+                    </Link>
+                  </dd>
+                  <dt>Task</dt>
+                  <dd>
+                    <pre>{current.task ?? "Unavailable"}</pre>
+                  </dd>
+                  <dt>Execution limits</dt>
+                  <dd>
+                    <pre>
+                      {current.limits ? json(current.limits) : "Unavailable"}
+                    </pre>
+                  </dd>
+                </dl>
+                <p className="hint">
+                  Version configuration is available in the agent’s immutable
+                  version manifest.
+                </p>
+              </div>
+            )}
+          </section>
+        </>
+      )}
+    </>
+  );
+}
+function Modal({
+  title,
+  close,
+  children,
+}: {
+  title: string;
+  close: () => void;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  useEffect(() => {
+    ref.current?.showModal();
+    const previous = document.activeElement as HTMLElement;
+    return () => previous?.focus();
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      aria-labelledby={titleId}
+      onCancel={close}
+      onClick={(e) => {
+        if (e.target === ref.current) close();
+      }}
+    >
+      <div className="modal-heading">
+        <h2 id={titleId}>{title}</h2>
+        <button aria-label="Close dialog" onClick={close}>
+          ✕
+        </button>
+      </div>
+      {children}
+    </dialog>
+  );
+}
+function LimitsFields({
+  value,
+  setValue,
+  ceiling,
+}: {
+  value: Limits;
+  setValue: (v: Limits) => void;
+  ceiling?: Limits;
+}) {
+  const labels: Record<keyof Limits, [string, number, number, number]> = {
+    timeout_seconds: ["Timeout (seconds)", 1, 86400, 1],
+    memory_mb: ["Memory (MB)", 128, 32768, 1],
+    cpus: ["CPUs", 0.01, 16, 0.01],
+    max_cost_usd: ["Maximum cost (USD)", 0.01, 10000, 0.01],
+    pids_limit: ["Process limit", 16, 1024, 1],
+  };
+  return (
+    <details className="limits">
+      <summary>Execution limits</summary>
+      <div className="form-grid">
+        {(Object.keys(labels) as (keyof Limits)[]).map((k) => (
+          <label key={k}>
+            {labels[k][0]}
+            <input
+              type="number"
+              required
+              min={labels[k][1]}
+              max={ceiling ? Math.min(ceiling[k], labels[k][2]) : labels[k][2]}
+              step={labels[k][3]}
+              value={value[k]}
+              onChange={(e) =>
+                setValue({ ...value, [k]: Number(e.target.value) })
+              }
+            />
+          </label>
+        ))}
+      </div>
+    </details>
+  );
+}
+function useAgentOptions(apiKey: string) {
+  const [cursor, setCursor] = useState("");
+  const [items, setItems] = useState<Agent[]>([]);
+  const data = useData<Page<Agent>>(
+    apiKey,
+    `/v1/agents?limit=25${cursor ? `&after=${segment(cursor)}` : ""}`,
+  );
+  useEffect(() => {
+    if (data.data)
+      setItems((old) => [
+        ...old,
+        ...data.data!.items.filter((a) => !old.some((b) => b.id === a.id)),
+      ]);
+  }, [data.data]);
+  return { items, ...data, more: () => setCursor(data.data!.next_cursor!) };
+}
+function Deploy({
+  apiKey,
+  initialAgent,
+  tools,
+  complete,
+}: {
+  apiKey: string;
+  initialAgent?: string;
+  tools: string[];
+  complete: (id: string) => void;
+}) {
+  const agents = useAgentOptions(apiKey);
+  const [agent, setAgent] = useState(initialAgent || "");
+  const [created, setCreated] = useState("");
+  const [name, setName] = useState("");
+  const [image, setImage] = useState("");
+  const [entrypoint, setEntrypoint] = useState('["python", "-m", "agent"]');
+  const [allowed, setAllowed] = useState<string[]>([]);
+  const [history, setHistory] = useState(false);
+  const [limits, setLimits] = useState(defaultLimits);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<Error>();
+  const [manifest, setManifest] = useState("{}");
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setPending(true);
+    setError(undefined);
+    try {
+      if (!immutableImage(image))
+        throw new Error(
+          "Image must use an immutable sha256 digest with 64 lowercase hexadecimal characters.",
+        );
+      const args = JSON.parse(entrypoint);
+      if (
+        !Array.isArray(args) ||
+        !args.length ||
+        args.some((x) => typeof x !== "string" || !x || x.includes("\0"))
+      )
+        throw new Error(
+          "Entrypoint must be a nonempty JSON array of command arguments.",
+        );
+      const extra = JSON.parse(manifest);
+      if (!extra || Array.isArray(extra) || typeof extra !== "object")
+        throw new Error("Manifest must be a JSON object.");
+      let id = created || agent;
+      if (!id) {
+        const value = await request<Agent>(apiKey, "/v1/agents", {
+          method: "POST",
+          body: json({ name }),
+        });
+        id = value.id;
+        setCreated(id);
+      }
+      await request(apiKey, `/v1/agents/${segment(id)}/versions`, {
+        method: "POST",
+        body: json({
+          image,
+          entrypoint: args,
+          allowed_tools: allowed,
+          limits,
+          manifest: {
+            ...extra,
+            capabilities: history ? ["completed-turn-history-v1"] : [],
+          },
+        }),
+      });
+      complete(id);
+    } catch (e) {
+      setError(e as Error);
+    } finally {
+      setPending(false);
+    }
+  };
+  return (
+    <form className="modal-body" onSubmit={submit}>
+      <p>
+        Register an immutable image and execution manifest. The platform must
+        already approve this image; no source build is performed.
+      </p>
+      <Failure error={error} />
+      {error instanceof ApiError && (
+        <p className="hint">
+          If image approval fails, ask your platform administrator to approve
+          the exact digest before retrying.
+        </p>
+      )}
+      <label>
+        Agent
+        <select
+          disabled={!!created || pending}
+          value={agent}
+          onChange={(e) => setAgent(e.target.value)}
+        >
+          <option value="">Create new agent</option>
+          {initialAgent && !agents.items.some((a) => a.id === initialAgent) && (
+            <option value={initialAgent}>{initialAgent}</option>
+          )}
+          {agents.items.map((a) => (
+            <option key={a.id} value={a.id}>
+              {a.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      {agents.data?.next_cursor && (
+        <button type="button" onClick={agents.more}>
+          Load more agents
+        </button>
+      )}
+      <Failure error={agents.error} retry={agents.retry} />
+      {!agent && (
+        <label>
+          Agent name
+          <input
+            required
+            disabled={!!created}
+            pattern={String.raw`[a-zA-Z0-9][a-zA-Z0-9_.\-]*`}
+            maxLength={200}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="my-agent"
+          />
+        </label>
+      )}
+      {created && (
+        <p className="hint">
+          Agent created: {created}. Retrying publishes its version without
+          creating another agent.
+        </p>
+      )}
+      <label>
+        Approved image digest
+        <input
+          required
+          pattern={String.raw`[a-zA-Z0-9][a-zA-Z0-9._:\/\-]*@sha256:[a-f0-9]{64}`}
+          maxLength={512}
+          value={image}
+          onChange={(e) => setImage(e.target.value)}
+          placeholder="registry/image@sha256:…"
+        />
+      </label>
+      <label>
+        Entrypoint · JSON array
+        <textarea
+          required
+          value={entrypoint}
+          onChange={(e) => setEntrypoint(e.target.value)}
+          spellCheck={false}
+        />
+      </label>
+      <fieldset>
+        <legend>Allowed tools</legend>
+        {tools.length ? (
+          tools.map((tool) => (
+            <label className="check" key={tool}>
+              <input
+                type="checkbox"
+                checked={allowed.includes(tool)}
+                onChange={(e) =>
+                  setAllowed(
+                    e.target.checked
+                      ? [...allowed, tool]
+                      : allowed.filter((x) => x !== tool),
+                  )
+                }
+              />
+              {tool}
+            </label>
+          ))
+        ) : (
+          <p className="hint">No tools permitted by this tenant.</p>
+        )}
+      </fieldset>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={history}
+          onChange={(e) => setHistory(e.target.checked)}
+        />
+        Completed turn history capability
+      </label>
+      <LimitsFields value={limits} setValue={setLimits} />
+      <label>
+        Additional manifest · JSON object
+        <textarea
+          value={manifest}
+          onChange={(e) => setManifest(e.target.value)}
+          spellCheck={false}
+        />
+      </label>
+      <button className="primary" disabled={pending}>
+        {pending ? "Registering…" : "Deploy immutable version"}
+      </button>
+    </form>
+  );
+}
+function Launch({
+  apiKey,
+  complete,
+}: {
+  apiKey: string;
+  complete: (id: string) => void;
+}) {
+  const agents = useAgentOptions(apiKey);
+  const [agent, setAgent] = useState("");
+  const [version, setVersion] = useState("");
+  const [vc, setVc] = useState("");
+  const versions = useData<Page<Version>>(
+    apiKey,
+    agent
+      ? `/v1/agents/${segment(agent)}/versions?limit=25${vc ? `&after=${segment(vc)}` : ""}`
+      : "/v1/agents?limit=1",
+  );
+  const [session, setSession] = useState("");
+  const [task, setTask] = useState("");
+  const [limits, setLimits] = useState(defaultLimits);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<Error>();
+  const attempt = useRef<
+    { fingerprint: string; key: string; session?: string } | undefined
+  >(undefined);
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setPending(true);
+    setError(undefined);
+    try {
+      const fingerprint = json({ version, session, task, limits });
+      if (attempt.current && attempt.current.fingerprint !== fingerprint)
+        attempt.current = undefined;
+      attempt.current ??= { fingerprint, key: crypto.randomUUID() };
+      const current = attempt.current;
+      if (!current.session) {
+        if (session) {
+          const existing = await request<Session>(
+            apiKey,
+            `/v1/sessions/${segment(session)}`,
+          );
+          if (
+            existing.agent_version_id &&
+            existing.agent_version_id !== version
+          )
+            throw new Error(
+              "Session belongs to another agent version. Choose a compatible session or create a new one.",
+            );
+          current.session = session;
+        } else {
+          current.session = (
+            await request<Session>(apiKey, "/v1/sessions", {
+              method: "POST",
+              body: "{}",
+            })
+          ).id;
+        }
+      }
+      const result = await request<Run>(
+        apiKey,
+        `/v1/sessions/${segment(current.session)}/runs`,
+        {
+          method: "POST",
+          headers: { "Idempotency-Key": current.key },
+          body: json({ agent_version_id: version, task, limits }),
+        },
+      );
+      complete(result.id || result.run_id!);
+    } catch (e) {
+      setError(e as Error);
+    } finally {
+      setPending(false);
+    }
+  };
+  return (
+    <form className="modal-body" onSubmit={submit}>
+      <p>
+        Launch a real execution. This may use model credits and reserve part of
+        your tenant budget.
+      </p>
+      <Failure error={error} />
+      <label>
+        Agent
+        <select
+          required
+          value={agent}
+          onChange={(e) => {
+            setAgent(e.target.value);
+            setVersion("");
+            setVc("");
+          }}
+        >
+          <option value="">Choose an agent</option>
+          {agents.items.map((a) => (
+            <option key={a.id} value={a.id}>
+              {a.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      {agents.data?.next_cursor && (
+        <button type="button" onClick={agents.more}>
+          Load more agents
+        </button>
+      )}
+      <Failure error={agents.error} retry={agents.retry} />
+      <label>
+        Immutable version
+        <select
+          required
+          disabled={!agent || versions.loading}
+          value={version}
+          onChange={(e) => {
+            setVersion(e.target.value);
+            const selected = versions.data?.items.find(
+              (v) => v.id === e.target.value,
+            );
+            if (selected) setLimits(versionLimits(selected.manifest));
+          }}
+        >
+          <option value="">Choose a version</option>
+          {agent &&
+            versions.data?.items.map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.id}
+              </option>
+            ))}
+        </select>
+      </label>
+      {agent && versions.data?.next_cursor && (
+        <button
+          type="button"
+          onClick={() => {
+            setVc(versions.data!.next_cursor!);
+            setVersion("");
+          }}
+        >
+          Next versions
+        </button>
+      )}
+      <Failure error={versions.error} retry={versions.retry} />
+      <label>
+        Existing session ID <span className="muted">· optional</span>
+        <input
+          value={session}
+          onChange={(e) => setSession(e.target.value)}
+          placeholder="Leave empty to create a new session"
+          maxLength={128}
+        />
+      </label>
+      <p className="hint">
+        Existing sessions must be unassigned or bound to the chosen version.
+        Compatibility is checked before submission.
+      </p>
+      <label>
+        Task
+        <textarea
+          required
+          maxLength={1000000}
+          rows={5}
+          value={task}
+          onChange={(e) => setTask(e.target.value)}
+          placeholder="Describe the task for your agent…"
+        />
+      </label>
+      <LimitsFields
+        value={limits}
+        setValue={setLimits}
+        ceiling={
+          versions.data?.items.find((v) => v.id === version)
+            ? versionLimits(
+                versions.data.items.find((v) => v.id === version)!.manifest,
+              )
+            : undefined
+        }
+      />
+      <p className="hint">
+        Retries with the same task and configuration reuse the submission’s
+        idempotency key.
+      </p>
+      <button
+        className="primary"
+        disabled={pending || !version || !task.trim()}
+      >
+        {pending ? "Launching…" : "Launch run →"}
+      </button>
+    </form>
+  );
+}

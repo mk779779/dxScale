@@ -1,0 +1,38 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "dxscale-platform"
+version = "0.1.0"
+description = "Managed agent execution platform"
+requires-python = ">=3.12,<3.15"
+dependencies = [
+  "fastapi>=0.115,<1", "uvicorn[standard]>=0.34,<1",
+  "pydantic-settings>=2.7,<3", "sqlalchemy[asyncio]>=2.0.38,<3",
+  "asyncpg>=0.30,<1", "alembic>=1.14,<2", "temporalio>=1.9,<2",
+  "httpx>=0.28,<1", "typer>=0.15,<1", "pyyaml>=6,<7",
+  "boto3>=1.36,<2", "structlog>=25,<26",
+]
+
+[project.optional-dependencies]
+agent = ["claude-agent-sdk==0.2.183"]
+
+[dependency-groups]
+dev = ["pytest>=8.3,<10", "pytest-asyncio>=0.25,<2", "aiosqlite>=0.21,<1", "ruff>=0.9,<1"]
+
+[project.scripts]
+dxscale = "dxscale.cli.main:app"
+dxscale-worker = "dxscale.worker.main:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dxscale"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100

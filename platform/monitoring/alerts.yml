@@ -1,0 +1,62 @@
+# Reviewable examples only; not installed into any monitoring service.
+# Calibrate thresholds against each workload's admitted timeout and baseline.
+groups:
+  - name: dxscale-tenant-operations
+    interval: 30s
+    rules:
+      - alert: DxscaleOutboxDispatchDelayed
+        expr: dxscale_outbox_oldest_age_seconds > 60 and dxscale_outbox_pending > 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: Durable dispatch backlog is aging
+          description: Inspect the dispatcher and Temporal dependency; runs remain admitted and reserved.
+      - alert: DxscaleQueuedRunAging
+        expr: dxscale_oldest_run_age_seconds{status="queued"} > 120
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: Queued run has exceeded the example queue-age threshold
+          description: Calibrate to admission deadlines; inspect outbox, worker pollers and capacity before retrying.
+      - alert: DxscaleRunningRunAging
+        expr: dxscale_oldest_run_age_seconds{status="running"} > 300
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: Active run has exceeded the example admission-age threshold
+          description: Age includes queue time. This is a deadline symptom, not a per-run deadline violation detector.
+      - alert: DxscaleCapacityExceeded
+        expr: dxscale_active_runs > dxscale_concurrency_limit
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: Reserved concurrency exceeds the tenant limit
+          description: Review admission accounting and any operator quota changes.
+      - alert: DxscaleCapacityAccountingMismatch
+        expr: dxscale_active_runs != sum without (status) (dxscale_runs{status=~"queued|running"})
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: Capacity reservation count differs from active domain runs
+          description: Compare aggregate accounting before any repair; do not reset counters blindly.
+      - alert: DxscaleBudgetCommitmentsExceeded
+        expr: dxscale_spent_usd + dxscale_reserved_usd > dxscale_budget_usd
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Recorded spend and reservations exceed the configured budget
+          description: Actual or ambiguous-call accounting can exceed a reservation; investigate charges and admission policy.
+      - alert: DxscaleUnresolvedBudgetReservation
+        expr: dxscale_reserved_usd > 0 and dxscale_active_runs == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: Budget is reserved without an active run
+          description: May be an intentional unknown-usage hold. Reconcile terminal cost status and provider usage before release; never reset reservations automatically.

@@ -1,0 +1,159 @@
+name: dxscale-source-preview
+
+x-platform: &platform
+  image: dxscale-platform:source-preview
+  build: '${DXSCALE_PLATFORM_CONTEXT:?Set the staged platform context}'
+  restart: unless-stopped
+  init: true
+  security_opt: [no-new-privileges:true]
+  environment: &platform-environment
+    DXSCALE_DATABASE_URL: postgresql+asyncpg://dxscale:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/dxscale
+    DXSCALE_TEMPORAL_ADDRESS: temporal:7233
+    DXSCALE_TEMPORAL_NAMESPACE: default
+    DXSCALE_TEMPORAL_TASK_QUEUE: dxscale-runs-v1
+    DXSCALE_APPROVED_AGENT_IMAGES: ${DXSCALE_APPROVED_AGENT_IMAGES:-[]}
+    DXSCALE_S3_ENDPOINT_URL: http://minio:9000
+    DXSCALE_S3_PUBLIC_ENDPOINT_URL: ${DXSCALE_S3_PUBLIC_ENDPOINT_URL:-http://localhost:59000}
+    DXSCALE_S3_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-dxscale-local}
+    DXSCALE_S3_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in .env}
+    DXSCALE_S3_REGION: us-east-1
+    DXSCALE_S3_BUCKET: dxscale-artifacts
+  depends_on:
+    migrate: {condition: service_completed_successfully}
+    temporal: {condition: service_healthy}
+    bucket-init: {condition: service_completed_successfully}
+
+services:
+  postgres:
+    image: postgres:16.10-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: dxscale
+      POSTGRES_DB: dxscale
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    ports: ['127.0.0.1:55433:5432']
+    volumes: [metadata:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U dxscale -d dxscale']
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  temporal-postgres:
+    image: postgres:16.10-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: temporal
+      POSTGRES_PASSWORD: ${TEMPORAL_POSTGRES_PASSWORD:?Set TEMPORAL_POSTGRES_PASSWORD in .env}
+    volumes: [temporal-data:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U temporal -d postgres']
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  temporal:
+    ports: ['127.0.0.1:57233:7233']
+    image: temporalio/auto-setup:1.29.1
+    restart: unless-stopped
+    depends_on:
+      temporal-postgres: {condition: service_healthy}
+    environment:
+      DB: postgres12
+      DB_PORT: '5432'
+      POSTGRES_USER: temporal
+      POSTGRES_PWD: ${TEMPORAL_POSTGRES_PASSWORD:?Set TEMPORAL_POSTGRES_PASSWORD in .env}
+      POSTGRES_SEEDS: temporal-postgres
+      TEMPORAL_ADDRESS: temporal:7233
+      TEMPORAL_CLI_ADDRESS: temporal:7233
+      DEFAULT_NAMESPACE: default
+    healthcheck:
+      test: [CMD, temporal, operator, cluster, health, --address, temporal:7233]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 30
+
+  minio:
+    image: '${DXSCALE_MINIO_IMAGE:-minio/minio:RELEASE.2025-04-22T22-12-26Z}'
+    restart: unless-stopped
+    command: [server, /data, --console-address, ':9001']
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-dxscale-local}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in .env}
+    ports: ['127.0.0.1:59000:9000', '127.0.0.1:59001:9001']
+    volumes: [objects:/data]
+    healthcheck:
+      test: [CMD, curl, -f, http://localhost:9000/minio/health/live]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  bucket-init:
+    image: dxscale-platform:source-preview
+    build: '${DXSCALE_PLATFORM_CONTEXT:?Set the staged platform context}'
+    restart: 'no'
+    environment: *platform-environment
+    depends_on:
+      minio: {condition: service_healthy}
+    command:
+      - python
+      - -c
+      - >-
+        import os,boto3;
+        s=boto3.client('s3',endpoint_url=os.environ['DXSCALE_S3_ENDPOINT_URL'],aws_access_key_id=os.environ['DXSCALE_S3_ACCESS_KEY_ID'],aws_secret_access_key=os.environ['DXSCALE_S3_SECRET_ACCESS_KEY'],region_name='us-east-1');
+        names=[b['Name'] for b in s.list_buckets()['Buckets']];
+        s.create_bucket(Bucket='dxscale-artifacts') if 'dxscale-artifacts' not in names else None;
+        s.put_bucket_versioning(Bucket='dxscale-artifacts',VersioningConfiguration={'Status':'Enabled'})
+
+  migrate:
+    image: dxscale-platform:source-preview
+    build: '${DXSCALE_PLATFORM_CONTEXT:?Set the staged platform context}'
+    restart: 'no'
+    environment: *platform-environment
+    depends_on:
+      postgres: {condition: service_healthy}
+    command: [alembic, upgrade, head]
+
+  api:
+    <<: *platform
+    ports: ['127.0.0.1:58000:8000']
+    command: [uvicorn, 'dxscale.api.main:app', --host, '0.0.0.0', --port, '8000']
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  dispatcher:
+    <<: *platform
+    command: [python, -m, dxscale.services.outbox]
+
+  worker:
+    <<: *platform
+    profiles: [trusted-worker]
+    # Enable only for approved images in a dedicated disposable Docker VM.
+    user: '0:0'
+    command: [dxscale-worker]
+    environment:
+      <<: *platform-environment
+      DXSCALE_WORKSPACE_ROOT: ${DXSCALE_WORKSPACE_ROOT:-/var/lib/dxscale-preview/workspaces}
+      DOCKER_HOST: unix:///var/run/docker.sock
+      DXSCALE_EXECUTION_STATE_ROOT: ${DXSCALE_EXECUTION_STATE_ROOT:-/var/lib/dxscale-preview/execution}
+      DXSCALE_AGENT_NETWORK: ${COMPOSE_PROJECT_NAME:-dxscale-source-preview}-agent
+    volumes:
+      - ${DOCKER_SOCKET_PATH:-/var/run/docker.sock}:/var/run/docker.sock
+      # Same absolute path inside worker and host: sibling containers use HOST paths.
+      - ${DXSCALE_WORKSPACE_ROOT:-/var/lib/dxscale-preview/workspaces}:${DXSCALE_WORKSPACE_ROOT:-/var/lib/dxscale-preview/workspaces}
+      - ${DXSCALE_EXECUTION_STATE_ROOT:-/var/lib/dxscale-preview/execution}:${DXSCALE_EXECUTION_STATE_ROOT:-/var/lib/dxscale-preview/execution}
+    networks: [default, agent]
+    stop_grace_period: 90s
+
+volumes:
+  metadata:
+  temporal-data:
+  objects:
+
+networks:
+  agent:
+    name: ${COMPOSE_PROJECT_NAME:-dxscale-source-preview}-agent

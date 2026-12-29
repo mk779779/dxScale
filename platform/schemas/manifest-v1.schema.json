@@ -1,0 +1,101 @@
+{
+  "$defs": {
+    "ExecutionLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "timeout_seconds": {
+          "default": 3600,
+          "maximum": 86400,
+          "minimum": 1,
+          "title": "Timeout Seconds",
+          "type": "integer"
+        },
+        "memory_mb": {
+          "default": 2048,
+          "maximum": 32768,
+          "minimum": 128,
+          "title": "Memory Mb",
+          "type": "integer"
+        },
+        "cpus": {
+          "default": 1,
+          "exclusiveMinimum": 0,
+          "maximum": 16,
+          "title": "Cpus",
+          "type": "number"
+        },
+        "max_cost_usd": {
+          "default": 5,
+          "exclusiveMinimum": 0,
+          "maximum": 10000,
+          "title": "Max Cost Usd",
+          "type": "number"
+        },
+        "pids_limit": {
+          "default": 128,
+          "maximum": 1024,
+          "minimum": 16,
+          "title": "Pids Limit",
+          "type": "integer"
+        }
+      },
+      "title": "ExecutionLimits",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "name": {
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$",
+      "title": "Name",
+      "type": "string"
+    },
+    "description": {
+      "default": "",
+      "maxLength": 4000,
+      "title": "Description",
+      "type": "string"
+    },
+    "image": {
+      "maxLength": 512,
+      "minLength": 72,
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:/-]*@sha256:[0-9a-f]{64}$",
+      "title": "Image",
+      "type": "string"
+    },
+    "entrypoint": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 32,
+      "minItems": 1,
+      "title": "Entrypoint",
+      "type": "array"
+    },
+    "allowed_tools": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 64,
+      "title": "Allowed Tools",
+      "type": "array"
+    },
+    "limits": {
+      "$ref": "#/$defs/ExecutionLimits"
+    }
+  },
+  "required": [
+    "schema_version",
+    "name",
+    "image"
+  ],
+  "title": "Manifest",
+  "type": "object"
+}
