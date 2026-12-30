@@ -1,6 +1,6 @@
-# dxScale source review candidate
+# dxScale source snapshot
 
-This snapshot includes the managed-agent API, CLI, browser console, database migration, dispatcher, Docker worker and a synthetic LangGraph example. The project license decision is pending. [Third-party attribution](THIRD_PARTY_NOTICES.md) covers the retained browser notices and records the dependency review still needed for distribution.
+This publicly viewable snapshot includes the managed-agent API, CLI, browser console, database migration, dispatcher, Docker worker and a synthetic LangGraph example. The dxScale project source has no separate project license. [Third-party attribution](THIRD_PARTY_NOTICES.md) covers the retained browser notices and records the dependency review still needed for distribution.
 
 ## Local platform preview
 
@@ -52,5 +52,7 @@ Stop the preview with `preview down`. This preserves its named volumes. Use `pre
 The [one-tool LangGraph fixture](platform/examples/langgraph-agent/README.md) exercises the managed execution contract from a fresh Python environment. Its local test has the tool add two integers to produce 42 and checks the terminal result and tool event. The signed-in repo-to-run acceptance also needs the separately qualified source import, builder and sandbox.
 
 ## Source checks
+
+GitHub Actions runs platform tests and validates the console with type checks, tests and a build for pull requests to `main` and pushes to `main`. Build output stays on the runner.
 
 Run the platform Python tests with `cd platform && uv run --frozen pytest -q`. Run console checks with `cd platform/console && npm ci && npm run typecheck && npm test && npm run build` in a Node 22 environment. Use a fresh checkout or scratch directory and keep all generated dependencies and output outside image contexts. Only the exact committed entries in `tools/build-contexts.json` are staged for image builds.
