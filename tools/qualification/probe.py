@@ -149,11 +149,15 @@ class API:
         return value
 
 
-def check_environment(owner, other, owner_id, other_id, receipt):
+def check_environment(owner, other, owner_id, other_id, receipt, *, headless=False):
     public = API(owner.port)
     require(public.json("GET", "/healthz") == {"status": "ok"}, "Liveness did not return ok")
-    content_type, _ = public.request("GET", "/console/", 200, headers={"Accept": "text/html"})
-    require(content_type == "text/html", "Console entry point did not return HTML")
+    if headless:
+        unavailable = public.json("GET", "/console/", 503)
+        require(unavailable["error"]["code"] == "console_not_built", "Expected headless console status")
+    else:
+        content_type, _ = public.request("GET", "/console/", 200, headers={"Accept": "text/html"})
+        require(content_type == "text/html", "Console entry point did not return HTML")
     require(owner.json("GET", "/readyz") == {
         "status": "ready",
         "dependencies": {name: "healthy" for name in ("database", "temporal", "object_store")},
@@ -164,7 +168,10 @@ def check_environment(owner, other, owner_id, other_id, receipt):
             tenant["id"] == tenant_id and "admin" in tenant["roles"],
             "Bootstrap credential must match its workspace and have the admin role",
         )
-    receipt["checks"].extend(["liveness", "console_html", "dependency_readiness", "two_workspace_credentials"])
+    receipt["checks"].extend([
+        "liveness", "headless_console_status" if headless else "console_html",
+        "dependency_readiness", "two_workspace_credentials",
+    ])
 
 
 def launch(owner, image, receipt):

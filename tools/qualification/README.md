@@ -201,3 +201,53 @@ API phase and use a new receipt path for each attempt.
 ```sh
 python3 -B -m unittest discover -s tools/qualification -v
 ```
+
+## Headless engine release qualification
+
+Use the release harness on a disposable Linux Docker host or hosted Linux CI
+runner with Docker Engine 28+, Compose 2.24.4+ and Python 3.12+. Reserve TCP
+ports 58000, 59000 and 55000 on loopback. The source checkout must contain both
+reviewed commits, with the baseline an ancestor of the candidate. Supply the
+headless engine image references by manifest digest, their recorded Alembic
+heads and the source commits matching the images' OCI revision labels. The
+host daemon must be able to pull both engine digests. When using a throwaway
+registry to hand off the release artifacts, use a separate port and preserve
+the archive manifest digests in the registry.
+
+```sh
+umask 077
+evidence=$(mktemp -d)
+python3 -B tools/qualification/release.py --confirm-disposable \
+  --baseline-source "$baseline_source" --baseline-image "$baseline_image" \
+  --baseline-migration "$baseline_migration" \
+  --candidate-source "$candidate_source" --candidate-image "$candidate_image" \
+  --candidate-migration "$candidate_migration" \
+  --receipt "$evidence/release.json"
+```
+
+The harness uses each commit's installer Compose definition, overriding the
+engine services with the supplied digests and disabling image builds in
+Compose. It builds the baseline commit's approved provider-free LangGraph
+fixture, registers it in the loopback registry and runs it in a synthetic
+workspace. An upgrade pass requires the candidate's migration to complete,
+its recorded Alembic head to match, the original volumes to stay mounted and
+the original workspace, run, Temporal history, events and report bytes to
+remain readable. It also runs the same fixture after the upgrade and checks
+second-workspace isolation.
+
+The stopped candidate is backed up and restored into a newly named Compose
+project with distinct database, Temporal, object and registry volumes and
+worker paths. The harness checks archive hashes, restores private synthetic
+credentials, and verifies both saved runs on the candidate digest. It tears
+down its own projects and deletes scratch backups. The owner-only receipt
+contains exact source, image and schema identifiers, archive hashes, fixture
+evidence and cleanup status. Keep the receipt private except for approved
+redacted evidence.
+
+For the first release, a headless image built from the reviewed prior public
+commit may serve as an unreleased control. An equal Alembic head checks that
+the migration step can run against existing data. A pair whose heads differ
+provides evidence that the specific migration chain ran against the fixture.
+For later releases, use the actual supported prior release digest and metadata.
+The hosted check uses separate storage on one Docker daemon. The standalone
+probe above describes clean-host recovery and signed-in browser qualification.

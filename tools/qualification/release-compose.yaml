@@ -1,0 +1,11 @@
+x-engine: &engine
+  image: '${DXSCALE_QUALIFICATION_ENGINE:?Supply an immutable engine image}'
+  build: !reset null
+  pull_policy: never
+
+services:
+  api: *engine
+  dispatcher: *engine
+  worker: *engine
+  migrate: *engine
+  bucket-init: *engine
