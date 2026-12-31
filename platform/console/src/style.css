@@ -337,6 +337,53 @@ main {
   padding: 0;
   overflow: hidden;
 }
+.samples {
+  display: grid;
+  gap: 16px;
+  margin-bottom: 24px;
+}
+.samples > label,
+.sample-task-field {
+  display: grid;
+  gap: 8px;
+  font-size: 13px;
+}
+.samples > label {
+  max-width: 22rem;
+}
+.sample-agent h3 {
+  margin: 0 0 6px;
+  font-size: 16px;
+  font-weight: 550;
+}
+.sample-agent > p {
+  color: var(--muted);
+  margin-bottom: 12px;
+}
+.sample-agent .sample-deployed {
+  color: var(--text);
+}
+.sample-task {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  margin-top: 16px;
+}
+.sample-task-field {
+  width: min(100%, 38rem);
+}
+.sample-task textarea {
+  width: 100%;
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+}
+.sample-task :is(.notice, .hint) {
+  margin: 0;
+}
+.sample-deployed a,
+.sample-task .hint a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .panel-heading {
   display: flex;
   align-items: center;
@@ -458,6 +505,9 @@ progress::-webkit-progress-value {
 .notice strong {
   font-weight: 500;
   color: var(--text);
+}
+.notice > strong + code {
+  margin-inline-start: 10px;
 }
 .notice p {
   margin-top: 5px;

@@ -1,5 +1,7 @@
 import {
+  useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useId,
   useState,
@@ -8,6 +10,7 @@ import {
 } from "react";
 import {
   ApiError,
+  EXPECTED_WORKSPACE_HEADER,
   LOCAL_ADMIN,
   openLocalAdminSession,
   artifactBlob,
@@ -27,6 +30,7 @@ import {
 } from "./forms";
 import type {
   Agent,
+  ApprovedSample,
   Artifact,
   Overview,
   Page,
@@ -57,33 +61,72 @@ function readRoute(): Route {
 function go(page: string, id?: string) {
   location.hash = `${page}${id ? `/${encodeURIComponent(id)}` : ""}`;
 }
-function useData<T>(key: string, path: string, revision = 0) {
-  const [data, setData] = useState<T>();
-  const [error, setError] = useState<Error>();
-  const [loading, setLoading] = useState(true);
+function useData<T>(
+  key: string,
+  path: string,
+  revision = 0,
+  workspace?: string,
+) {
+  const scope = json([key, path, workspace]);
+  const [state, setState] = useState<{
+    scope: string;
+    data?: T;
+    error?: Error;
+    loading: boolean;
+  }>();
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
-    setData(undefined);
-    setError(undefined);
-    setLoading(true);
-    if (!key) {
-      setLoading(false);
-      return () => controller.abort();
-    }
-    request<T>(key, path, { signal: controller.signal })
-      .then((value) => {
-        if (!controller.signal.aborted) setData(value);
+    setState((previous) => ({
+      scope,
+      data: previous?.scope === scope ? previous.data : undefined,
+      loading: !!key,
+    }));
+    if (!key) return () => controller.abort();
+    request<T>(key, path, {
+      signal: controller.signal,
+      headers: workspace
+        ? { [EXPECTED_WORKSPACE_HEADER]: workspace }
+        : undefined,
+    })
+      .then((data) => {
+        if (!controller.signal.aborted)
+          setState({ scope, data, loading: false });
       })
-      .catch((e) => {
-        if (!controller.signal.aborted) setError(e);
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
+      .catch((error) => {
+        if (controller.signal.aborted) return;
+        const inaccessible =
+          error instanceof ApiError &&
+          ([401, 403, 404, 405].includes(error.status) ||
+            isWorkspaceMismatch(error));
+        setState((previous) => ({
+          scope,
+          data:
+            !inaccessible && previous?.scope === scope
+              ? previous.data
+              : undefined,
+          error,
+          loading: false,
+        }));
       });
     return () => controller.abort();
-  }, [key, path, revision, retry]);
-  return { data, error, loading, retry: () => setRetry((x) => x + 1) };
+  }, [key, path, revision, retry, scope, workspace]);
+  const current = state?.scope === scope ? state : undefined;
+  return {
+    data: current?.data,
+    error: current?.error,
+    loading: current?.loading ?? !!key,
+    retry: () => setRetry((x) => x + 1),
+  };
+}
+function isWorkspaceMismatch(error: ApiError) {
+  return error.status === 409 && error.code === "workspace_mismatch";
+}
+function needsWorkspaceCheck(error: unknown) {
+  return (
+    error instanceof ApiError &&
+    (error.status === 401 || isWorkspaceMismatch(error))
+  );
 }
 function Failure({ error, retry }: { error?: Error; retry?: () => void }) {
   return error ? (
@@ -271,20 +314,33 @@ export function App() {
   const [theme, setTheme] = useState("dark");
   const [route, setRoute] = useState(readRoute);
   const [revision, setRevision] = useState(0);
+  const [workspaceCheck, setWorkspaceCheck] = useState(0);
+  const workspaceChanged = useCallback(() => setRevision((x) => x + 1), []);
+  const revalidateWorkspace = useCallback(
+    () => setWorkspaceCheck((x) => x + 1),
+    [],
+  );
   const [modal, setModal] = useState<"deploy" | "launch" | null>(null);
   useEffect(() => {
-    const changed = () => setRoute(readRoute());
+    const changed = () => {
+      const next = readRoute();
+      setRoute(next);
+      if (next.page === "overview") workspaceChanged();
+    };
     window.addEventListener("hashchange", changed);
     return () => window.removeEventListener("hashchange", changed);
-  }, []);
+  }, [workspaceChanged]);
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
-  const overview = useData<Overview>(key, "/v1/console/overview", revision);
+  const overview = useData<Overview>(
+    key,
+    "/v1/console/overview",
+    revision + workspaceCheck,
+  );
   const disconnect = () => {
     setKey("");
     setModal(null);
-    setRevision((x) => x + 1);
     go("overview");
   };
   if (!key && localAdmin)
@@ -353,18 +409,7 @@ export function App() {
           >
             {theme === "dark" ? "☀" : "☾"}
           </button>
-          {localAdmin ? (
-            <button
-              onClick={() => {
-                overview.retry();
-                setRevision((x) => x + 1);
-              }}
-            >
-              Refresh workspace
-            </button>
-          ) : (
-            <button onClick={disconnect}>Disconnect</button>
-          )}
+          {!localAdmin && <button onClick={disconnect}>Disconnect</button>}
         </div>
       </header>
       <nav aria-label="Primary navigation">
@@ -378,7 +423,7 @@ export function App() {
           </a>
         ))}
       </nav>
-      <main key={key}>
+      <main key={tenant?.id || "connecting"}>
         <div className="workspace-bar">
           <span>
             WORKSPACE{" "}
@@ -397,14 +442,6 @@ export function App() {
               actions={
                 <>
                   <button
-                    onClick={() => {
-                      overview.retry();
-                      setRevision((x) => x + 1);
-                    }}
-                  >
-                    ↻ Refresh
-                  </button>
-                  <button
                     disabled={!can(roles, "deployer")}
                     onClick={() => setModal("deploy")}
                   >
@@ -420,11 +457,27 @@ export function App() {
                 </>
               }
             />
-            {overview.loading && <Loading />}
+            {!overview.data && overview.loading && <Loading />}
+            {tenant && (
+              <SampleAgents
+                apiKey={key}
+                workspace={tenant.id}
+                workspaceReady={!overview.loading && !overview.error}
+                revalidateWorkspace={revalidateWorkspace}
+                roles={roles}
+                revision={revision}
+                changed={workspaceChanged}
+                openRun={(id) => {
+                  workspaceChanged();
+                  go("runs", id);
+                }}
+              />
+            )}
             {overview.data && <OverviewView data={overview.data} />}
           </>
         )}
-        {route.page === "agents" &&
+        {tenant &&
+          route.page === "agents" &&
           (route.id ? (
             <AgentDetail
               key={route.id}
@@ -442,13 +495,15 @@ export function App() {
               allowed={can(roles, "deployer")}
             />
           ))}
-        {route.page === "runs" &&
+        {tenant &&
+          route.page === "runs" &&
           (route.id ? (
             <RunDetail
               key={route.id}
               apiKey={key}
               id={route.id}
               allowed={can(roles, "runner")}
+              settled={workspaceChanged}
             />
           ) : (
             <Runs
@@ -458,7 +513,8 @@ export function App() {
               allowed={can(roles, "runner")}
             />
           ))}
-        {route.page === "sessions" &&
+        {tenant &&
+          route.page === "sessions" &&
           (route.id ? (
             <SessionDetail key={route.id} apiKey={key} id={route.id} />
           ) : (
@@ -490,12 +546,17 @@ export function App() {
                   </dd>
                 </dl>
                 <h2>Connection security</h2>
-                <p>
-                  Your API key is held in browser memory for this connection.
-                  Reloading or disconnecting clears it. All requests use the
-                  current origin.
-                </p>
-                <button onClick={disconnect}>Disconnect workspace</button>
+                {localAdmin ? (
+                  <p>This workspace uses the local console session.</p>
+                ) : (
+                  <>
+                    <p>
+                      Your API key is held in memory for this connection.
+                      Reloading or disconnecting clears it.
+                    </p>
+                    <button onClick={disconnect}>Disconnect workspace</button>
+                  </>
+                )}
               </div>
             ) : (
               <Loading />
@@ -509,6 +570,7 @@ export function App() {
       </main>
       {modal && tenant && (
         <Modal
+          key={tenant.id}
           title={modal === "deploy" ? "Deploy an agent" : "Launch a run"}
           close={() => setModal(null)}
         >
@@ -518,8 +580,7 @@ export function App() {
               initialAgent={route.page === "agents" ? route.id : undefined}
               tools={tenant.allowed_tools}
               complete={(id) => {
-                setRevision((x) => x + 1);
-                overview.retry();
+                workspaceChanged();
                 setModal(null);
                 go("agents", id);
               }}
@@ -528,8 +589,7 @@ export function App() {
             <Launch
               apiKey={key}
               complete={(id) => {
-                setRevision((x) => x + 1);
-                overview.retry();
+                workspaceChanged();
                 setModal(null);
                 go("runs", id);
               }}
@@ -586,6 +646,253 @@ function Connect({ onConnect }: { onConnect: (key: string) => void }) {
         <span>⌁</span> Same-origin connection · tenant-scoped access
       </div>
     </form>
+  );
+}
+function SampleAgents({
+  apiKey,
+  workspace,
+  workspaceReady,
+  revalidateWorkspace,
+  roles,
+  revision,
+  changed,
+  openRun,
+}: {
+  apiKey: string;
+  workspace: string;
+  workspaceReady: boolean;
+  revalidateWorkspace: () => void;
+  roles: string[];
+  revision: number;
+  changed: () => void;
+  openRun: (id: string) => void;
+}) {
+  const catalog = useData<{ items: ApprovedSample[] }>(
+    apiKey,
+    "/v1/console/samples",
+    revision,
+    workspace,
+  );
+  const [selected, setSelected] = useState("");
+  const [drafts, setDrafts] = useState(() => new Map<string, string>());
+  useEffect(() => {
+    if (needsWorkspaceCheck(catalog.error)) revalidateWorkspace();
+  }, [catalog.error, revalidateWorkspace]);
+  const titleId = useId();
+  const samples = catalog.data?.items ?? [];
+  const sample = samples.find((item) => item.id === selected) ?? samples[0];
+  const unavailable =
+    catalog.error instanceof ApiError &&
+    [404, 405].includes(catalog.error.status);
+  return (
+    <section className="panel samples" aria-labelledby={titleId}>
+      <h2 id={titleId}>Sample agents</h2>
+      {unavailable ? (
+        <p role="alert">
+          This engine does not provide a sample catalog. Ask your operator to
+          update the self-hosted installation.
+        </p>
+      ) : (
+        <Failure error={catalog.error} retry={catalog.retry} />
+      )}
+      {catalog.loading && !sample && <Loading />}
+      {catalog.data && !samples.length && (
+        <Empty>
+          No approved samples are configured. Configure the provider-free
+          LangGraph sample for this installation to get started.
+        </Empty>
+      )}
+      {samples.length > 1 && (
+        <label>
+          Sample
+          <select
+            value={sample?.id}
+            onChange={(e) => setSelected(e.target.value)}
+          >
+            {samples.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {sample && (
+        <SampleAgent
+          key={sample.id}
+          apiKey={apiKey}
+          workspace={workspace}
+          revalidateWorkspace={revalidateWorkspace}
+          sample={sample}
+          task={drafts.get(sample.id) ?? sample.example_task}
+          setTask={(task) =>
+            setDrafts((previous) => new Map(previous).set(sample.id, task))
+          }
+          canDeploy={can(roles, "deployer")}
+          canRun={can(roles, "runner")}
+          catalogReady={workspaceReady && !catalog.loading && !catalog.error}
+          changed={changed}
+          openRun={openRun}
+        />
+      )}
+    </section>
+  );
+}
+function SampleAgent({
+  apiKey,
+  workspace,
+  revalidateWorkspace,
+  sample,
+  task,
+  setTask,
+  canDeploy,
+  canRun,
+  catalogReady,
+  changed,
+  openRun,
+}: {
+  apiKey: string;
+  workspace: string;
+  revalidateWorkspace: () => void;
+  sample: ApprovedSample;
+  task: string;
+  setTask: (task: string) => void;
+  canDeploy: boolean;
+  canRun: boolean;
+  catalogReady: boolean;
+  changed: () => void;
+  openRun: (id: string) => void;
+}) {
+  const [deploying, setDeploying] = useState(false);
+  const [deployError, setDeployError] = useState<Error>();
+  const taskId = useId();
+  const deployment = useRef<AbortController | undefined>(undefined);
+  useLayoutEffect(() => () => deployment.current?.abort(), [apiKey, workspace]);
+  const run = useRunSubmission(apiKey, openRun, {
+    workspace,
+    revalidateWorkspace,
+  });
+  const { agent_id: agentId, agent_version_id: version } = sample;
+  const deploy = async () => {
+    if (!canDeploy || !catalogReady || deployment.current) return;
+    const controller = new AbortController();
+    deployment.current = controller;
+    setDeploying(true);
+    setDeployError(undefined);
+    try {
+      await request(
+        apiKey,
+        `/v1/console/samples/${segment(sample.id)}/deploy`,
+        {
+          method: "POST",
+          body: "{}",
+          headers: { [EXPECTED_WORKSPACE_HEADER]: workspace },
+          signal: controller.signal,
+        },
+      );
+      if (!controller.signal.aborted) changed();
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setDeployError(error as Error);
+        if (needsWorkspaceCheck(error)) revalidateWorkspace();
+      }
+    } finally {
+      deployment.current = undefined;
+      if (!controller.signal.aborted) setDeploying(false);
+    }
+  };
+  return (
+    <div className="sample-agent">
+      <h3>{sample.name}</h3>
+      <p>{sample.description}</p>
+      {!agentId || !version ? (
+        <>
+          <Failure error={deployError} />
+          {deployError && (
+            <p className="hint">
+              {needsWorkspaceCheck(deployError)
+                ? "Try deploying again once the workspace is verified."
+                : "Verify that the sample image is approved for this installation, then deploy it again."}
+            </p>
+          )}
+          <button
+            className="primary"
+            disabled={!canDeploy || !catalogReady || deploying}
+            onClick={() => void deploy()}
+          >
+            {deploying ? "Deploying sample…" : "Deploy sample"}
+          </button>
+          {!canDeploy && (
+            <p className="hint">A workspace deployer can deploy this sample.</p>
+          )}
+        </>
+      ) : (
+        <>
+          <p className="sample-deployed" role="status">
+            Deployed to this workspace ·{" "}
+            <Link page="agents" id={agentId}>
+              View deployed agent
+            </Link>
+          </p>
+          <form
+            className="sample-task"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!canRun || !catalogReady || !task.trim()) return;
+              void run.submit({
+                version,
+                session: "",
+                task,
+                limits: sample.limits,
+              });
+            }}
+          >
+            <div className="sample-task-field">
+              <label htmlFor={taskId}>Task</label>
+              <textarea
+                id={taskId}
+                required
+                rows={3}
+                maxLength={1000000}
+                value={task}
+                spellCheck={false}
+                onChange={(e) => setTask(e.target.value)}
+              />
+            </div>
+            <Failure error={run.error} />
+            {run.error && <SampleRunRecovery error={run.error} />}
+            <button
+              className="primary"
+              disabled={!canRun || !catalogReady || !task.trim() || run.pending}
+            >
+              {run.pending ? "Starting sample run…" : "Run sample"}
+            </button>
+            {!canRun && (
+              <p className="hint">A workspace runner can start a sample run.</p>
+            )}
+          </form>
+        </>
+      )}
+    </div>
+  );
+}
+function SampleRunRecovery({ error }: { error: Error }) {
+  const code = error instanceof ApiError ? error.code : undefined;
+  return (
+    <p className="hint">
+      {needsWorkspaceCheck(error) ? (
+        "Send the task again once the workspace is verified."
+      ) : code === "concurrency_limit" ? (
+        "Wait for an active workspace run to finish, then run the sample again."
+      ) : code === "budget_limit" ? (
+        "The workspace needs enough budget for the sample run reservation."
+      ) : (
+        <>
+          Check <Link page="runs">Runs</Link> for a saved submission, or send
+          the same task again.
+        </>
+      )}
+    </p>
   );
 }
 function OverviewView({ data }: { data: Overview }) {
@@ -1049,14 +1356,17 @@ function RunDetail({
   apiKey,
   id,
   allowed,
+  settled,
 }: {
   apiKey: string;
   id: string;
   allowed: boolean;
+  settled: () => void;
 }) {
-  const data = useData<Run>(apiKey, `/v1/console/runs/${segment(id)}`);
   const [run, setRun] = useState<Run>();
-  const [tab, setTab] = useState("Events");
+  const [readError, setReadError] = useState<Error>();
+  const [readAttempt, setReadAttempt] = useState(0);
+  const [tab, setTab] = useState("Output");
   const [events, setEvents] = useState<ExecutionEvent[]>([]);
   const [streamState, setStreamState] = useState("Connecting");
   const [q, setQ] = useState("");
@@ -1064,89 +1374,129 @@ function RunDetail({
   const [error, setError] = useState<Error>();
   const [cancelling, setCancelling] = useState(false);
   const bottom = useRef<HTMLDivElement>(null);
-  const downloads = useRef(new AbortController());
+  const operationScope = useRef<AbortController | undefined>(undefined);
+  const retryRead = useRef<(() => Promise<boolean>) | undefined>(undefined);
   const [downloading, setDownloading] = useState<string>();
   const artifacts = useData<Artifact[]>(
-    apiKey,
+    run ? apiKey : "",
     `/v1/runs/${segment(id)}/artifacts`,
     run && terminalStatus(run.status) ? 1 : 0,
   );
   useEffect(() => {
-    setRun(data.data);
-  }, [data.data]);
-  useEffect(() => {
     const controller = new AbortController();
-    setEvents([]);
-    setRun(undefined);
-    setError(undefined);
-    downloads.current = new AbortController();
+    const { signal } = controller;
+    operationScope.current = controller;
+    let finished = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let activeRead: Promise<boolean> | undefined;
+    const readLatest = () => {
+      if (signal.aborted || finished) return Promise.resolve(finished);
+      if (activeRead) return activeRead;
+      clearTimeout(timer);
+      activeRead = request<Run>(apiKey, `/v1/console/runs/${segment(id)}`, {
+        signal,
+      })
+        .then((value) => {
+          if (signal.aborted) return false;
+          const terminal = terminalStatus(value.status);
+          finished = terminal;
+          setReadError(undefined);
+          setRun((previous) => ({
+            ...value,
+            cancel_requested:
+              value.cancel_requested ||
+              (!terminal && !!previous?.cancel_requested),
+          }));
+          if (terminal) settled();
+          return terminal;
+        })
+        .catch((error) => {
+          if (signal.aborted) return false;
+          if (
+            error instanceof ApiError &&
+            [401, 403, 404].includes(error.status)
+          ) {
+            controller.abort();
+            operationScope.current = undefined;
+            retryRead.current = undefined;
+            setRun(undefined);
+            setEvents([]);
+            setStreamState("Connecting");
+            setError(undefined);
+            setCancelling(false);
+            setDownloading(undefined);
+          }
+          setReadError(error as Error);
+          return false;
+        })
+        .finally(() => {
+          activeRead = undefined;
+          if (!signal.aborted && !finished)
+            timer = setTimeout(() => void readLatest(), 2500);
+        });
+      return activeRead;
+    };
+    retryRead.current = readLatest;
+    void readLatest();
     void streamEvents(
       apiKey,
       id,
-      controller.signal,
-      (event) => setEvents((old) => boundedEvents(old, event)),
-      setStreamState,
-      async () => {
-        const value = await request<Run>(
-          apiKey,
-          `/v1/console/runs/${segment(id)}`,
-          { signal: controller.signal },
-        );
-        if (!controller.signal.aborted) setRun(value);
-        return terminalStatus(value.status);
+      signal,
+      (event) => {
+        if (!signal.aborted) setEvents((old) => boundedEvents(old, event));
       },
+      (state) => {
+        if (!signal.aborted) setStreamState(state);
+      },
+      readLatest,
     );
-    const timer = setInterval(() => {
-      request<Run>(apiKey, `/v1/console/runs/${segment(id)}`, {
-        signal: controller.signal,
-      })
-        .then((value) => {
-          if (!controller.signal.aborted) setRun(value);
-        })
-        .catch(() => {});
-    }, 5000);
     return () => {
       controller.abort();
-      downloads.current.abort();
-      clearInterval(timer);
+      clearTimeout(timer);
+      operationScope.current = undefined;
+      retryRead.current = undefined;
     };
-  }, [apiKey, id]);
+  }, [apiKey, id, readAttempt, settled]);
   useEffect(() => {
     if (follow && tab === "Events")
       bottom.current?.scrollIntoView({ block: "nearest" });
   }, [events, follow, tab]);
   const cancel = async () => {
+    const signal = operationScope.current?.signal;
+    if (!signal || signal.aborted) return;
     setCancelling(true);
     setError(undefined);
     try {
       const acknowledgement = await request<Run>(
         apiKey,
         `/v1/runs/${segment(id)}/cancel`,
-        { method: "POST" },
+        { method: "POST", signal },
       );
+      if (signal.aborted) return;
       setRun((previous) => {
         // Cancellation returns a partial public envelope. Keep console detail,
         // and do not regress a terminal state learned while the request was pending.
-        if (previous && terminalStatus(previous.status)) return previous;
-        return { ...data.data, ...previous, ...acknowledgement };
+        if (!previous || terminalStatus(previous.status)) return previous;
+        return {
+          ...previous,
+          cancel_requested: acknowledgement.cancel_requested,
+        };
       });
+      void retryRead.current?.();
     } catch (e) {
-      setError(e as Error);
+      if (!signal.aborted) setError(e as Error);
     } finally {
-      setCancelling(false);
+      if (!signal.aborted) setCancelling(false);
     }
   };
   const download = async (a: Artifact) => {
+    const signal = operationScope.current?.signal;
+    if (!signal || signal.aborted) return;
     setDownloading(a.id);
     setError(undefined);
     try {
-      const blob = await artifactBlob(
-        apiKey,
-        id,
-        a.id,
-        downloads.current.signal,
-      );
-      if (downloads.current.signal.aborted) return;
+      const blob = await artifactBlob(apiKey, id, a.id, signal);
+      if (signal.aborted) return;
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
@@ -1154,12 +1504,12 @@ function RunDetail({
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (e) {
-      if (!downloads.current.signal.aborted) setError(e as Error);
+      if (!signal.aborted) setError(e as Error);
     } finally {
-      setDownloading(undefined);
+      if (!signal.aborted) setDownloading(undefined);
     }
   };
-  const current = run || data.data;
+  const current = run;
   return (
     <>
       <Link page="runs">← Runs</Link>
@@ -1167,33 +1517,42 @@ function RunDetail({
         eyebrow="EXECUTION"
         title="Run details"
         actions={
-          <>
-            <button onClick={data.retry}>↻ Refresh</button>
-            {current && !terminalStatus(current.status) && (
-              <button
-                disabled={!allowed || cancelling || current.cancel_requested}
-                onClick={cancel}
-              >
-                {cancelling
-                  ? "Requesting…"
-                  : current.cancel_requested
-                    ? "Cancellation requested"
-                    : "Cancel run"}
-              </button>
-            )}
-          </>
+          current &&
+          !terminalStatus(current.status) && (
+            <button
+              disabled={!allowed || cancelling || current.cancel_requested}
+              onClick={cancel}
+            >
+              {cancelling
+                ? "Requesting…"
+                : current.cancel_requested
+                  ? "Cancellation requested"
+                  : "Cancel run"}
+            </button>
+          )
         }
       />
       <Id value={id} />
-      <Failure error={data.error} retry={data.retry} />
+      <Failure
+        error={readError}
+        retry={() => {
+          if (retryRead.current) void retryRead.current();
+          else {
+            setReadError(undefined);
+            setReadAttempt((attempt) => attempt + 1);
+          }
+        }}
+      />
       <Failure error={error} />
-      {!current && data.loading && <Loading />}
+      {!current && !readError && <Loading />}
       {current && (
         <>
           <div className="run-meta panel">
             <div>
               <span>Status</span>
-              <Status run={current} />
+              <div role="status" aria-label="Run status">
+                <Status run={current} />
+              </div>
             </div>
             <div>
               <span>Created</span>
@@ -1215,6 +1574,19 @@ function RunDetail({
               )}
             </div>
           </div>
+          {current.status === "failed" && (
+            <div className="notice error" role="alert">
+              <strong>Run failed</strong>
+              {typeof current.result?.error_code === "string" && (
+                <code>{current.result.error_code}</code>
+              )}
+              <p>
+                {current.result?.error_code === "invalid_task"
+                  ? "Check the task format expected by this agent before submitting it again."
+                  : "Inspect the execution events for the failure before submitting another run."}
+              </p>
+            </div>
+          )}
           <div className="tabs" role="tablist" aria-label="Run views">
             {["Events", "Output", "Artifacts", "Configuration"].map((t) => (
               <button
@@ -1288,15 +1660,16 @@ function RunDetail({
               <div className="output">
                 <h2>Execution result</h2>
                 {current.result ? (
-                  <>
-                    <p>
-                      Safe error code:{" "}
-                      <code>{String(current.result.error_code || "None")}</code>
-                    </p>
-                    <pre>{json(current.result)}</pre>
-                  </>
+                  <pre>{json(current.result)}</pre>
+                ) : current.status === "queued" ? (
+                  <p>Waiting for a worker to start this run.</p>
+                ) : current.status === "running" ? (
+                  <p>
+                    The worker is executing this task. The result will appear
+                    here.
+                  </p>
                 ) : (
-                  <Empty>Result is not available yet.</Empty>
+                  <Empty>No result was saved for this run.</Empty>
                 )}
               </div>
             )}
@@ -1482,8 +1855,14 @@ function Deploy({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<Error>();
   const [manifest, setManifest] = useState("{}");
+  const deployment = useRef<AbortController | undefined>(undefined);
+  useLayoutEffect(() => () => deployment.current?.abort(), [apiKey]);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (deployment.current) return;
+    const controller = new AbortController();
+    deployment.current = controller;
+    const { signal } = controller;
     setPending(true);
     setError(undefined);
     try {
@@ -1508,12 +1887,15 @@ function Deploy({
         const value = await request<Agent>(apiKey, "/v1/agents", {
           method: "POST",
           body: json({ name }),
+          signal,
         });
+        if (signal.aborted) return;
         id = value.id;
         setCreated(id);
       }
       await request(apiKey, `/v1/agents/${segment(id)}/versions`, {
         method: "POST",
+        signal,
         body: json({
           image,
           entrypoint: args,
@@ -1525,11 +1907,12 @@ function Deploy({
           },
         }),
       });
-      complete(id);
+      if (!signal.aborted) complete(id);
     } catch (e) {
-      setError(e as Error);
+      if (!signal.aborted) setError(e as Error);
     } finally {
-      setPending(false);
+      deployment.current = undefined;
+      if (!signal.aborted) setPending(false);
     }
   };
   return (
@@ -1655,6 +2038,103 @@ function Deploy({
     </form>
   );
 }
+function useRunSubmission(
+  apiKey: string,
+  complete: (id: string) => void,
+  scope?: { workspace: string; revalidateWorkspace: () => void },
+) {
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<Error>();
+  const submitting = useRef<AbortController | undefined>(undefined);
+  const attempt = useRef<
+    { fingerprint: string; key: string; session?: string } | undefined
+  >(undefined);
+  useLayoutEffect(
+    () => () => submitting.current?.abort(),
+    [apiKey, scope?.workspace],
+  );
+  const submit = async ({
+    version,
+    session,
+    task,
+    limits,
+  }: {
+    version: string;
+    session: string;
+    task: string;
+    limits: Limits;
+  }) => {
+    if (submitting.current) return;
+    const controller = new AbortController();
+    submitting.current = controller;
+    const { signal } = controller;
+    const workspaceHeaders = scope
+      ? { [EXPECTED_WORKSPACE_HEADER]: scope.workspace }
+      : undefined;
+    setPending(true);
+    setError(undefined);
+    try {
+      const fingerprint = json({ version, session, task, limits });
+      if (attempt.current && attempt.current.fingerprint !== fingerprint)
+        attempt.current = undefined;
+      attempt.current ??= { fingerprint, key: crypto.randomUUID() };
+      const current = attempt.current;
+      if (!current.session) {
+        if (session) {
+          const existing = await request<Session>(
+            apiKey,
+            `/v1/sessions/${segment(session)}`,
+            { signal, headers: workspaceHeaders },
+          );
+          if (
+            existing.agent_version_id &&
+            existing.agent_version_id !== version
+          )
+            throw new Error(
+              "Session belongs to another agent version. Choose a compatible session or create a new one.",
+            );
+          current.session = session;
+        } else {
+          current.session = (
+            await request<Session>(apiKey, "/v1/sessions", {
+              method: "POST",
+              body: "{}",
+              headers: workspaceHeaders,
+              signal,
+            })
+          ).id;
+        }
+      }
+      if (signal.aborted) return;
+      const result = await request<Run>(
+        apiKey,
+        `/v1/sessions/${segment(current.session)}/runs`,
+        {
+          method: "POST",
+          headers: { ...workspaceHeaders, "Idempotency-Key": current.key },
+          body: json({ agent_version_id: version, task, limits }),
+          signal,
+        },
+      );
+      if (signal.aborted) return;
+      const runId = result.id || result.run_id;
+      if (!runId)
+        throw new Error(
+          "The server supplied no run ID. Check Runs for the submission.",
+        );
+      complete(runId);
+    } catch (e) {
+      if (!signal.aborted) {
+        setError(e as Error);
+        if (needsWorkspaceCheck(e)) scope?.revalidateWorkspace();
+      }
+    } finally {
+      submitting.current = undefined;
+      if (!signal.aborted) setPending(false);
+    }
+  };
+  return { submit, pending, error };
+}
 function Launch({
   apiKey,
   complete,
@@ -1675,62 +2155,15 @@ function Launch({
   const [session, setSession] = useState("");
   const [task, setTask] = useState("");
   const [limits, setLimits] = useState(defaultLimits);
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<Error>();
-  const attempt = useRef<
-    { fingerprint: string; key: string; session?: string } | undefined
-  >(undefined);
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    setPending(true);
-    setError(undefined);
-    try {
-      const fingerprint = json({ version, session, task, limits });
-      if (attempt.current && attempt.current.fingerprint !== fingerprint)
-        attempt.current = undefined;
-      attempt.current ??= { fingerprint, key: crypto.randomUUID() };
-      const current = attempt.current;
-      if (!current.session) {
-        if (session) {
-          const existing = await request<Session>(
-            apiKey,
-            `/v1/sessions/${segment(session)}`,
-          );
-          if (
-            existing.agent_version_id &&
-            existing.agent_version_id !== version
-          )
-            throw new Error(
-              "Session belongs to another agent version. Choose a compatible session or create a new one.",
-            );
-          current.session = session;
-        } else {
-          current.session = (
-            await request<Session>(apiKey, "/v1/sessions", {
-              method: "POST",
-              body: "{}",
-            })
-          ).id;
-        }
-      }
-      const result = await request<Run>(
-        apiKey,
-        `/v1/sessions/${segment(current.session)}/runs`,
-        {
-          method: "POST",
-          headers: { "Idempotency-Key": current.key },
-          body: json({ agent_version_id: version, task, limits }),
-        },
-      );
-      complete(result.id || result.run_id!);
-    } catch (e) {
-      setError(e as Error);
-    } finally {
-      setPending(false);
-    }
-  };
+  const { submit, pending, error } = useRunSubmission(apiKey, complete);
   return (
-    <form className="modal-body" onSubmit={submit}>
+    <form
+      className="modal-body"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void submit({ version, session, task, limits });
+      }}
+    >
       <p>
         Launch a real execution. This may use model credits and reserve part of
         your tenant budget.
