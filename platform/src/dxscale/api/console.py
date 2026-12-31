@@ -2,7 +2,7 @@
 
 import re
 import unicodedata
-from typing import Annotated, Literal
+from typing import Annotated
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query
@@ -11,13 +11,26 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
 
+from dxscale.api.schemas import (
+    AgentView,
+    ConsoleOverview,
+    ConsoleRunView,
+    Page,
+    RunState,
+    RunSummary,
+    SessionView,
+    VersionView,
+    bearer_errors,
+)
 from dxscale.services import auth, console
 from dxscale.services.errors import ServiceError
 
 Limit = Annotated[int, Query(ge=1, le=100)]
-Cursor = Annotated[str | None, Query(min_length=1, max_length=36)]
+Cursor = Annotated[str | None, Query(
+    min_length=1, max_length=36,
+    description="Pass next_cursor from the previous page in the same filtered collection.",
+)]
 ResourceID = Annotated[str | None, Query(min_length=1, max_length=36)]
-State = Literal["queued", "running", "completed", "failed", "cancelled"]
 
 
 def _attachment(filename):
@@ -55,15 +68,32 @@ def create_router(read_dependency):
     router = APIRouter(route_class=PrivateRoute, tags=["Console"])
     principal_dependency = Depends(read_dependency)
 
-    @router.get("/v1/console/overview")
+    @router.get("/v1/console/overview", responses={
+        200: {"model": ConsoleOverview}, **bearer_errors(),
+    })
     async def overview(principal: auth.Principal = principal_dependency):
         return await console.overview(principal)
 
-    @router.get("/v1/console/runs/{run_id}")
+    @router.get("/v1/console/runs/{run_id}", responses={
+        200: {"model": ConsoleRunView}, **bearer_errors(404),
+    })
     async def run(run_id: str, principal: auth.Principal = principal_dependency):
         return await console.get_run(principal.tenant_id, run_id)
 
-    @router.get("/v1/console/runs/{run_id}/artifacts/{artifact_id}/download")
+    @router.get(
+        "/v1/console/runs/{run_id}/artifacts/{artifact_id}/download",
+        response_class=Response,
+        responses={
+            200: {
+                "description": "Same-origin artifact attachment",
+                "content": {"application/octet-stream": {
+                    "schema": {"type": "string", "format": "binary"},
+                }},
+                "headers": {"Content-Disposition": {"schema": {"type": "string"}}},
+            },
+            **bearer_errors(404, 413, 502, 504),
+        },
+    )
     async def download(
         run_id: str, artifact_id: str, principal: auth.Principal = principal_dependency,
     ):
@@ -72,38 +102,48 @@ def create_router(read_dependency):
             "Content-Disposition": _attachment(filename), "X-Content-Type-Options": "nosniff",
         })
 
-    @router.get("/v1/agents")
+    @router.get("/v1/agents", responses={200: {"model": Page[AgentView]}, **bearer_errors(422)})
     async def agents(
         principal: auth.Principal = principal_dependency, limit: Limit = 25,
         after: Cursor = None, q: Annotated[str | None, Query(max_length=255)] = None,
     ):
         return await console.list_agents(principal.tenant_id, limit=limit, after=after, q=q)
 
-    @router.get("/v1/agents/{agent_id}")
+    @router.get("/v1/agents/{agent_id}", responses={
+        200: {"model": AgentView}, **bearer_errors(404),
+    })
     async def agent(agent_id: str, principal: auth.Principal = principal_dependency):
         return await console.get_agent(principal.tenant_id, agent_id)
 
-    @router.get("/v1/agents/{agent_id}/versions")
+    @router.get("/v1/agents/{agent_id}/versions", responses={
+        200: {"model": Page[VersionView]}, **bearer_errors(404, 422),
+    })
     async def versions(
         agent_id: str, principal: auth.Principal = principal_dependency,
         limit: Limit = 25, after: Cursor = None,
     ):
         return await console.list_versions(principal.tenant_id, agent_id, limit=limit, after=after)
 
-    @router.get("/v1/sessions")
+    @router.get("/v1/sessions", responses={
+        200: {"model": Page[SessionView]}, **bearer_errors(422),
+    })
     async def sessions(
         principal: auth.Principal = principal_dependency, limit: Limit = 25, after: Cursor = None,
     ):
         return await console.list_sessions(principal.tenant_id, limit=limit, after=after)
 
-    @router.get("/v1/sessions/{session_id}")
+    @router.get("/v1/sessions/{session_id}", responses={
+        200: {"model": SessionView}, **bearer_errors(404),
+    })
     async def session(session_id: str, principal: auth.Principal = principal_dependency):
         return await console.get_session(principal.tenant_id, session_id)
 
-    @router.get("/v1/runs")
+    @router.get("/v1/runs", responses={
+        200: {"model": Page[RunSummary]}, **bearer_errors(422),
+    })
     async def runs(
         principal: auth.Principal = principal_dependency, limit: Limit = 25,
-        after: Cursor = None, status: State | None = None,
+        after: Cursor = None, status: RunState | None = None,
         agent_id: ResourceID = None, session_id: ResourceID = None,
     ):
         return await console.list_runs(

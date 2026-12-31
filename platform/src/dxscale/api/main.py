@@ -14,11 +14,26 @@ from dxscale.api.console import create_router as create_console_router
 from dxscale.api.console_static import install_console
 from dxscale.api.keys import router as keys_router
 from dxscale.api.operations import router as operations_router
-from dxscale.api.schemas import AgentCreate, RunCreate, SessionCreate, VersionCreate
+from dxscale.api.schemas import (
+    AgentCreate,
+    AgentCreated,
+    ArtifactView,
+    RunCreate,
+    RunView,
+    SessionCreate,
+    SessionCreated,
+    VersionCreate,
+    VersionCreated,
+    bearer_errors,
+)
 from dxscale.services import auth, registry, runs, sessions
 from dxscale.services.errors import ServiceError
 
-app = FastAPI(title="dxScale", version="0.1.0")
+app = FastAPI(
+    title="dxScale",
+    version="0.1.0",
+    description="Engine API v1. A bearer API key supplies the workspace and roles.",
+)
 app.add_middleware(LocalAdminSession)
 bearer = HTTPBearer(auto_error=False)
 TERMINAL = frozenset({"completed", "failed", "cancelled"})
@@ -60,29 +75,48 @@ async def health():
     return {"status": "ok"}
 
 
-@app.post("/v1/agents", status_code=201)
+@app.post("/v1/agents", status_code=201, responses={
+    201: {"model": AgentCreated},
+    **bearer_errors(422),
+})
 async def create_agent(body: AgentCreate, principal: Annotated[auth.Principal, Depends(deploy)]):
+    """Register an agent. Requires deployer or admin."""
     return await registry.create_agent(principal.tenant_id, body.name)
 
 
-@app.post("/v1/agents/{agent_id}/versions", status_code=201)
+@app.post("/v1/agents/{agent_id}/versions", status_code=201, responses={
+    201: {"model": VersionCreated},
+    **bearer_errors(404, 422),
+})
 async def publish_version(agent_id: str, body: VersionCreate, principal: Annotated[auth.Principal, Depends(deploy)]):
+    """Publish an immutable operator-approved image version. Requires deployer or admin."""
     payload = body.model_dump(exclude={"limits"})
     payload["manifest"] = {**payload["manifest"], "limits": body.limits.model_dump()}
     return await registry.publish_version(principal.tenant_id, agent_id, **payload)
 
 
-@app.post("/v1/sessions", status_code=201)
+@app.post("/v1/sessions", status_code=201, responses={
+    201: {"model": SessionCreated},
+    **bearer_errors(422),
+})
 async def create_session(body: SessionCreate, principal: Annotated[auth.Principal, Depends(execute)]):
+    """Create an unpinned session. Requires runner or admin."""
     return await sessions.create_session(principal.tenant_id)
 
 
-@app.post("/v1/sessions/{session_id}/runs", status_code=202)
+@app.post("/v1/sessions/{session_id}/runs", status_code=202, responses={
+    202: {"model": RunView, "description": "Run admitted or replayed in its current state"},
+    **bearer_errors(404, 409, 422, 429),
+})
 async def create_run(
     session_id: str, body: RunCreate,
-    idempotency_key: Annotated[str, Header(min_length=1, max_length=200)],
+    idempotency_key: Annotated[str, Header(
+        min_length=1, max_length=200,
+        description="Reuse this workspace-scoped key for retries of the same request.",
+    )],
     principal: Annotated[auth.Principal, Depends(execute)],
 ):
+    """Submit a run or retry admission. Requires runner or admin."""
     if not idempotency_key.strip():
         raise ServiceError(422, "invalid_idempotency_key", "Idempotency-Key must not be blank")
     result = await runs.create_run(
@@ -92,33 +126,66 @@ async def create_run(
     return result
 
 
-@app.get("/v1/runs/{run_id}")
+@app.get("/v1/runs/{run_id}", responses={200: {"model": RunView}, **bearer_errors(404)})
 async def get_run(run_id: str, principal: Annotated[auth.Principal, Depends(read)]):
     return await runs.get_run(principal.tenant_id, run_id)
 
 
-@app.post("/v1/runs/{run_id}/cancel", status_code=202)
+@app.post("/v1/runs/{run_id}/cancel", status_code=202, responses={
+    202: {"model": RunView, "description": "Current run state after requesting cancellation"},
+    **bearer_errors(404),
+})
 async def cancel_run(run_id: str, principal: Annotated[auth.Principal, Depends(execute)]):
+    """Request cooperative cancellation. Requires runner or admin."""
     return await runs.cancel_run(principal.tenant_id, run_id)
 
 
-@app.get("/v1/runs/{run_id}/artifacts")
+@app.get("/v1/runs/{run_id}/artifacts", responses={
+    200: {"model": list[ArtifactView]},
+    **bearer_errors(404),
+})
 async def list_artifacts(run_id: str, principal: Annotated[auth.Principal, Depends(read)]):
     return await runs.list_artifacts(principal.tenant_id, run_id)
 
 
-@app.get("/v1/runs/{run_id}/artifacts/{artifact_id}")
+@app.get(
+    "/v1/runs/{run_id}/artifacts/{artifact_id}",
+    status_code=307,
+    response_class=RedirectResponse,
+    responses={
+        307: {
+            "description": "Redirect to a short-lived artifact URL",
+            "headers": {
+                "Location": {"schema": {"type": "string", "format": "uri"}},
+                "Cache-Control": {"schema": {"type": "string", "const": "no-store"}},
+            },
+        },
+        **bearer_errors(404),
+    },
+)
 async def get_artifact(run_id: str, artifact_id: str, principal: Annotated[auth.Principal, Depends(read)]):
     artifact = await runs.get_artifact(principal.tenant_id, run_id, artifact_id)
     return RedirectResponse(artifact, status_code=307,
                             headers={"Cache-Control": "no-store"})
 
 
-@app.get("/v1/runs/{run_id}/events")
+@app.get(
+    "/v1/runs/{run_id}/events",
+    response_class=StreamingResponse,
+    responses={
+        200: {
+            "description": "Server-sent execution events in increasing sequence order",
+            "content": {"text/event-stream": {"schema": {"type": "string"}}},
+        },
+        **bearer_errors(404, 422),
+    },
+)
 async def event_stream(
     request: Request, run_id: str,
     principal: Annotated[auth.Principal, Depends(read)],
-    last_event_id: Annotated[str | None, Header()] = None,
+    last_event_id: Annotated[str | None, Header(
+        description="Resume strictly after this nonnegative sequence number.",
+    )] = None,
 ):
     try:
         cursor = int(last_event_id) if last_event_id is not None else 0

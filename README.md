@@ -51,6 +51,10 @@ Stop the preview with `preview down`. This preserves its named volumes. Use `pre
 
 The [one-tool LangGraph fixture](platform/examples/langgraph-agent/README.md) exercises the managed execution contract from a fresh Python environment. Its local test has the tool add two integers to produce 42 and checks the terminal result and tool event. The signed-in repo-to-run acceptance also needs the separately qualified source import, builder and sandbox.
 
+## Engine API
+
+Use the [v1 engine contract](platform/docs/engine-api-v1.md) to register an approved image, submit a run and reopen saved activity from a console or headless client. A running engine serves the OpenAPI document at `/openapi.json`.
+
 ## Source checks
 
 GitHub Actions runs platform tests and validates the console with type checks, tests and a build for pull requests to `main` and pushes to `main`. Build output stays on the runner.
