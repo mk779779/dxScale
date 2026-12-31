@@ -1,11 +1,21 @@
 x-engine: &engine
   image: '${DXSCALE_QUALIFICATION_ENGINE:?Supply an immutable engine image}'
-  build: !reset null
   pull_policy: never
 
+# Compose applies !reset at its literal YAML path, so declare it on each service.
 services:
-  api: *engine
-  dispatcher: *engine
-  worker: *engine
-  migrate: *engine
-  bucket-init: *engine
+  api:
+    <<: *engine
+    build: !reset null
+  dispatcher:
+    <<: *engine
+    build: !reset null
+  worker:
+    <<: *engine
+    build: !reset null
+  migrate:
+    <<: *engine
+    build: !reset null
+  bucket-init:
+    <<: *engine
+    build: !reset null

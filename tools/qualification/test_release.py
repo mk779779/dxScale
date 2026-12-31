@@ -2,12 +2,14 @@
 
 import json
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
 from probe import ProbeError
-from release import LONG_LIVED, ONE_SHOTS, PARTS, Stack, backup, restore
+from release import DOCKER, LONG_LIVED, ONE_SHOTS, PARTS, PASSWORDS, Stack, backup, docker_env, restore
+from stage_context import head
 
 
 class ReleaseTest(unittest.TestCase):
@@ -16,6 +18,26 @@ class ReleaseTest(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.stack = Stack(Path(scratch.name))
         self.stack.project = "dxscale-0123456789"
+
+    def test_compose_parser_resets_inherited_builds(self):
+        try:
+            subprocess.run([*DOCKER, "compose", "version"], env=docker_env(), check=True,
+                           capture_output=True, timeout=10)
+        except (FileNotFoundError, subprocess.CalledProcessError):
+            self.skipTest("Docker Compose CLI unavailable")
+        self.stack.records.mkdir(mode=0o700)
+        installation = self.stack.records / "installation.json"
+        installation.touch(mode=0o600)
+        installation.write_text(json.dumps({"project": self.stack.project,
+                                            "passwords": dict.fromkeys(PASSWORDS, "synthetic")}))
+        image = "127.0.0.1:55001/engine@sha256:" + "a" * 64
+        self.stack.configure(head(), image)
+        services = json.loads(self.stack.compose("Resolve test Compose", "config", "--format", "json"))["services"]
+        for name in (*LONG_LIVED, *ONE_SHOTS):
+            with self.subTest(service=name):
+                self.assertEqual(services[name]["image"], image)
+                self.assertEqual(services[name]["pull_policy"], "never")
+                self.assertFalse(services[name].get("build"))
 
     def test_start_rejects_unexpected_database_revision(self):
         image = "127.0.0.1:55001/engine@sha256:" + "a" * 64
