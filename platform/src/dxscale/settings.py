@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     temporal_task_queue: str = "dxscale-runs-v1"
     outbox_poll_seconds: float = 1.0
     approved_agent_images: list[str] = []
+    console_sample_image: str | None = None
     sse_poll_seconds: float = 0.5
     s3_endpoint_url: str | None = None
     s3_public_endpoint_url: str | None = None

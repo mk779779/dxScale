@@ -1,19 +1,65 @@
 """Trusted, digest-pinned immutable agent registry."""
 
 import re
-from uuid import uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from dxscale.contracts.capabilities import validate_capabilities
+from dxscale.contracts.execution import ExecutionLimits
 from dxscale.db.models import Agent, AgentVersion, Session, Tenant
 from dxscale.db.session import get_session_factory
 from dxscale.services.errors import ServiceError
 from dxscale.settings import get_settings
 
+_SAMPLE_ID = "langgraph"
+_SAMPLE_AGENT_NAME = "langgraph-sample"
+_SAMPLE_LIMITS = ExecutionLimits(
+    timeout_seconds=120, memory_mb=512, cpus=1, max_cost_usd=0.01, pids_limit=128
+)
+
+
+def _approved_image(image: str) -> bool:
+    return (
+        re.fullmatch(r"[^\s@]+@sha256:[0-9a-f]{64}", image) is not None
+        and image in get_settings().approved_agent_images
+    )
+
+
+def _require_approved_image(image: str) -> None:
+    if not _approved_image(image):
+        raise ServiceError(
+            422, "unapproved_image", "Image must be an operator-approved sha256 digest"
+        )
+
+
+def _sample_agent_id(tenant_id: str) -> UUID:
+    return uuid5(NAMESPACE_URL, f"urn:dxscale:console-sample:{tenant_id}:{_SAMPLE_ID}")
+
+
+async def _lock_tenant(db: AsyncSession, tenant_id: str) -> None:
+    tenant = await db.scalar(select(Tenant.id).where(Tenant.id == tenant_id).with_for_update())
+    if tenant is None:
+        raise ServiceError(404, "not_found", "Resource not found")
+
+
+async def _agent_id_by_name(db: AsyncSession, tenant_id: str, name: str) -> str | None:
+    return await db.scalar(select(Agent.id).where(Agent.tenant_id == tenant_id, Agent.name == name))
+
+
+def _sample_name_conflict() -> ServiceError:
+    return ServiceError(409, "sample_name_conflict", "An agent already uses the sample name")
+
 
 async def create_agent(tenant_id: str, name: str) -> dict:
     async with get_session_factory()() as db, db.begin():
+        if name == _SAMPLE_AGENT_NAME:
+            # Serialize competing owners of this name with sample deployment.
+            await _lock_tenant(db, tenant_id)
+            existing = await _agent_id_by_name(db, tenant_id, name)
+            if existing == str(_sample_agent_id(tenant_id)):
+                raise _sample_name_conflict()
         agent = Agent(id=str(uuid4()), tenant_id=tenant_id, name=name)
         db.add(agent)
         return {"id": agent.id, "agent_id": agent.id, "name": name}
@@ -35,13 +81,7 @@ async def publish_version(
         raise ServiceError(
             422, "invalid_capabilities", "Unsupported or malformed capability list"
         ) from None
-    if (
-        not re.fullmatch(r"[^\s@]+@sha256:[0-9a-f]{64}", image)
-        or image not in get_settings().approved_agent_images
-    ):
-        raise ServiceError(
-            422, "unapproved_image", "Image must be an operator-approved sha256 digest"
-        )
+    _require_approved_image(image)
     if not entrypoint or any(not x or "\x00" in x for x in entrypoint):
         raise ServiceError(422, "invalid_entrypoint", "Entrypoint must contain nonempty arguments")
     async with get_session_factory()() as db, db.begin():
@@ -71,6 +111,73 @@ async def publish_version(
             "entrypoint": entrypoint,
             "allowed_tools": allowed_tools,
         }
+
+
+async def _sample_is_deployed(
+    db: AsyncSession, tenant_id: str, agent_id: str, version_id: str,
+) -> bool:
+    version = await db.scalar(select(AgentVersion.id).where(
+        AgentVersion.tenant_id == tenant_id,
+        AgentVersion.agent_id == agent_id,
+        AgentVersion.id == version_id,
+    ))
+    return version is not None
+
+
+async def list_samples(tenant_id: str) -> dict:
+    image = get_settings().console_sample_image
+    if not image or not _approved_image(image):
+        return {"items": []}
+
+    sample_agent = _sample_agent_id(tenant_id)
+    agent_id = str(sample_agent)
+    version_id = str(uuid5(sample_agent, image))
+    async with get_session_factory()() as db:
+        deployed = await _sample_is_deployed(db, tenant_id, agent_id, version_id)
+
+    return {"items": [{
+        "id": _SAMPLE_ID,
+        "name": "LangGraph sample",
+        "description": "Add two numbers locally with a LangGraph tool.",
+        "example_task": '{"a":2,"b":40}',
+        "limits": _SAMPLE_LIMITS.model_dump(mode="json"),
+        "agent_id": agent_id if deployed else None,
+        "agent_version_id": version_id if deployed else None,
+    }]}
+
+
+async def deploy_sample(tenant_id: str, sample_id: str) -> dict:
+    image = get_settings().console_sample_image
+    if sample_id != _SAMPLE_ID or not image:
+        raise ServiceError(404, "not_found", "Sample not found")
+    _require_approved_image(image)
+
+    sample_agent = _sample_agent_id(tenant_id)
+    agent_id = str(sample_agent)
+    version_id = str(uuid5(sample_agent, image))
+    deployment = {"agent_id": agent_id, "agent_version_id": version_id}
+    async with get_session_factory()() as db, db.begin():
+        await _lock_tenant(db, tenant_id)
+        if await _sample_is_deployed(db, tenant_id, agent_id, version_id):
+            return deployment
+
+        existing = await _agent_id_by_name(db, tenant_id, _SAMPLE_AGENT_NAME)
+        if existing is None:
+            db.add(Agent(id=agent_id, tenant_id=tenant_id, name=_SAMPLE_AGENT_NAME))
+            await db.flush()
+        elif existing != agent_id:
+            raise _sample_name_conflict()
+
+        db.add(AgentVersion(
+            id=version_id,
+            tenant_id=tenant_id,
+            agent_id=agent_id,
+            image=image,
+            entrypoint=["python", "/opt/agent/agent.py"],
+            allowed_tools=[],
+            manifest={"limits": _SAMPLE_LIMITS.model_dump(mode="json")},
+        ))
+    return deployment
 
 
 async def create_session(tenant_id: str) -> dict:
