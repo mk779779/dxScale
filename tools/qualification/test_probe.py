@@ -73,8 +73,9 @@ class ProbeTest(unittest.TestCase):
         if path == "/healthz" and api.token is None:
             result = {"status": "ok"}
         elif path == "/console/" and api.token is None:
-            self.assertEqual(expected, 200)
-            return "text/html", b"<html></html>"
+            if expected == 200:
+                return "text/html", b"<html></html>"
+            status, result = 503, {"error": {"code": "console_not_built"}}
         elif path == RUN_PATH and api.token is None:
             status, result = 401, {"error": {"code": "unauthorized"}}
         elif path == "/readyz" and api.token == OWNER_TOKEN:
@@ -183,6 +184,30 @@ class ProbeTest(unittest.TestCase):
         self.assertEqual(self.mutations[-3], self.mutations[-2])
         self.assertEqual(self.mutations[-2][1]["headers"], self.mutations[-1][1]["headers"])
         self.assertEqual(json.loads(self.mutations[-2][1]["body"]["task"]), {"a": 2, "b": 40})
+
+    def test_headless_release_reuses_default_sample_witness(self):
+        from release import witness
+
+        self.bootstrap("operator", OWNER, OWNER_TOKEN)
+        history_sha = "a" * 64
+        stack = Mock(records=self.root, other_file=self.other_file)
+        stack.compose.return_value = history_sha
+        baseline, readback = {}, {}
+
+        def request(api, *args, **kwargs):
+            return self.request(api, *args, **kwargs)
+
+        with patch.object(probe.API, "request", request):
+            witness(stack, IMAGE, baseline)
+            self.mutations.clear()
+            witness(stack, IMAGE, readback, baseline)
+
+        self.assertEqual(baseline["result"], {**FIXTURE_RESULT, "model_cost_usd": 0})
+        self.assertEqual(readback["ids"]["run"], RUN)
+        self.assertEqual(readback["temporal_history_sha256"], history_sha)
+        self.assertIn("headless_console_status", readback["checks"])
+        self.assertIn("preserved_history_and_artifact", readback["checks"])
+        self.assertEqual(self.mutations, [])
 
     def test_custom_case_reopens_same_tool_result_and_run_after_restart(self):
         self.result = CUSTOM_RESULT

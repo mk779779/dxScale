@@ -309,7 +309,7 @@ def saved_report(owner, run_id, case):
     return {"id": artifact_id, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
 
 
-def saved_fixture(owner, receipt, wait_seconds, case):
+def saved_fixture(owner, receipt, wait_seconds, case=CASES[DEFAULT_CASE]):
     ids = receipt["ids"]
     run_id = ids["run"]
     run = wait_for_result(owner, run_id, wait_seconds)
