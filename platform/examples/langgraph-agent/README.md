@@ -36,16 +36,19 @@ must use the same immutable reference.
 image="$repository@$digest"
 sample_docker pull "$image"
 sed "s|SAMPLE_IMAGE_DIGEST|$image|" "$example/dxscale.yaml.example" > "$sample/dxscale.yaml"
-python3 tools/install.py up --sample-registry --trusted-worker --approved-image "$image"
+python3 tools/install.py up --sample-registry --trusted-worker \
+  --approved-image "$image" --sample-image "$image"
 ```
 
 For a headless install, include `--headless` in both `up` commands. If you set a
 custom install state directory, use it throughout. Add the other approved
-references to the same `up` command when authorizing multiple images.
+references to the same `up` command when authorizing multiple images. The `--sample-image`
+flag selects which of those exact approved references the console sample uses.
 
 ## Run the sample
 
-In the console, deploy an agent with the name `langgraph-add-numbers`, the
+In the console, use **Deploy sample** to deploy the configured fixture. To
+deploy manually, use the name `langgraph-add-numbers`, the
 approved image reference and entrypoint `["python", "/opt/agent/agent.py"]`.
 Choose that agent and version in **Launch run**, leave the session field empty to
 create a session and submit the contents of [task.json](task.json) as the task

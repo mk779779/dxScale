@@ -18,7 +18,7 @@ python3 tools/install.py ps
 
 The first startup starts PostgreSQL, Temporal and the S3 service, applies migrations, creates the artifact bucket and provisions a workspace named **Local workspace** with an operator key. The installer reports the private operator file path. Open that file in a trusted editor and use the `api_key` value in the console at [http://127.0.0.1:58000/console/](http://127.0.0.1:58000/console/). On the Linux host the API is at [http://127.0.0.1:58000](http://127.0.0.1:58000). The S3 artifact endpoint is on loopback port 59000.
 
-The state directory defaults to `${XDG_STATE_HOME:-$HOME/.local/state}/dxscale`. To use a different path outside your checkout, add `--state-dir /absolute/private/dxscale` before the subcommand. Keep the state directory and backups private. The credential directory and files are restricted to the installing user. The Docker daemon and its administrators can read service configuration. Re-running `up` with the same state reuses the source commit, database credentials, workspace identity and operator key. `info` displays the state directory, Compose project and commit.
+The state directory defaults to `${XDG_STATE_HOME:-$HOME/.local/state}/dxscale`. To use a different path outside your checkout, add `--state-dir /absolute/private/dxscale` before the subcommand. Keep the state directory and backups private. The credential directory and files are restricted to the installing user. The Docker daemon and its administrators can read service configuration. Re-running `up` with the same state reuses the source commit, database credentials, workspace identity and operator key. `info` displays the state directory, Compose project and commit. To qualify a newer reviewed commit, use a fresh state directory and free the required loopback ports before starting it.
 
 The probe checks API health, dependency readiness, authenticated workspace access and the packaged console assets. For a headless deployment, run:
 
@@ -44,6 +44,8 @@ python3 tools/install.py up --trusted-worker --approved-image "$image"
 ```
 
 Supply one `--approved-image` per permitted reference. Reuse those flags on startup to keep execution enabled. The optional `--sample-registry` flag starts a persistent loopback OCI registry for the [synthetic LangGraph fixture](../platform/examples/langgraph-agent/README.md). Keep downloads, uploads and clients on this host. The loopback registry is unauthenticated.
+
+To configure the console sample, add `--sample-image "$image"` alongside `--sample-registry`, `--trusted-worker`, `--approved-image "$image"`. Choose the exact approved image reference, including its digest. The selection applies to that startup. Omit it on a later `up` to clear the sample configuration while keeping the requested profiles.
 
 The fixture runs without a provider account or key. Provider-backed runs require a separately scoped credential grant supplied by the operator. This installer leaves provider grants unconfigured. Keep raw keys out of images, manifests and browser configuration. GitHub source import and builds from an approved operator-owned repository follow independent qualification of that flow.
 

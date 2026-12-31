@@ -150,6 +150,7 @@ class Installation:
         self.bundle = path / f"source-{self.revision}"
         self.target = "with_console"
         self.images = []
+        self.sample_image = ""
 
     def compose(self, *args, data=None):
         subprocess.run(
@@ -169,6 +170,7 @@ class Installation:
                 "DXSCALE_WORKSPACE_ROOT": str(self.path / "workspaces"),
                 "DXSCALE_EXECUTION_STATE_ROOT": str(self.path / "execution"),
                 "DXSCALE_APPROVED_AGENT_IMAGES": json.dumps(self.images),
+                "DXSCALE_CONSOLE_SAMPLE_IMAGE": self.sample_image,
             },
         )
 
@@ -176,6 +178,7 @@ class Installation:
         check_docker()
         self.target = "headless" if args.headless else "with_console"
         self.images = args.approved_image
+        self.sample_image = args.sample_image or ""
         stage_bundle(self.bundle, self.revision)
         for directory in ("workspaces", "execution"):
             (self.path / directory).mkdir(mode=0o700, exist_ok=True)
@@ -290,6 +293,8 @@ def main():
     up.add_argument("--trusted-worker", action="store_true")
     up.add_argument("--approved-image", action="append", default=[], metavar="IMAGE@sha256:DIGEST")
     up.add_argument("--sample-registry", action="store_true")
+    up.add_argument("--sample-image", metavar="IMAGE@sha256:DIGEST",
+                    help="select an approved immutable image for the console sample")
     down = commands.add_parser("down", help="stop the installation and preserve volumes by default")
     down.add_argument("--volumes", action="store_true", help="delete the installation's named volumes")
     commands.add_parser("ps", help="show all installation services")
@@ -299,11 +304,19 @@ def main():
     cli = commands.add_parser("cli", help="run the packaged dxscale CLI as the local operator")
     cli.add_argument("cli_args", nargs=argparse.REMAINDER)
     args = parser.parse_args()
-    if args.command == "up" and (
-        args.trusted_worker != bool(args.approved_image)
-        or any(not IMMUTABLE_IMAGE.fullmatch(image) for image in args.approved_image)
-    ):
-        parser.error("--trusted-worker requires one or more digest-pinned --approved-image values")
+    if args.command == "up":
+        if args.trusted_worker != bool(args.approved_image) or any(
+            not IMMUTABLE_IMAGE.fullmatch(image) for image in args.approved_image
+        ):
+            parser.error("--trusted-worker requires one or more digest-pinned --approved-image values")
+        if args.sample_image is not None and (
+            not args.sample_registry or not args.trusted_worker
+            or args.sample_image not in args.approved_image
+        ):
+            parser.error(
+                "--sample-image requires --sample-registry, --trusted-worker and an exact "
+                "digest-pinned --approved-image match"
+            )
     path = args.state_dir.expanduser()
     try:
         if sys.platform != "linux":
