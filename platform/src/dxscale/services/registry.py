@@ -3,11 +3,12 @@
 import re
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dxscale.contracts.capabilities import validate_capabilities
-from dxscale.contracts.execution import ExecutionLimits
+from dxscale.contracts.execution import ExecutionLimits, PublishedImage
 from dxscale.db.models import Agent, AgentVersion, Session, Tenant
 from dxscale.db.session import get_session_factory
 from dxscale.services.errors import ServiceError
@@ -15,6 +16,7 @@ from dxscale.settings import get_settings
 
 _SAMPLE_ID = "langgraph"
 _SAMPLE_AGENT_NAME = "langgraph-sample"
+_PUBLISHED_IMAGE = TypeAdapter(PublishedImage)
 _SAMPLE_LIMITS = ExecutionLimits(
     timeout_seconds=120, memory_mb=512, cpus=1, max_cost_usd=0.01, pids_limit=128
 )
@@ -32,6 +34,14 @@ def _require_approved_image(image: str) -> None:
         raise ServiceError(
             422, "unapproved_image", "Image must be an operator-approved sha256 digest"
         )
+
+
+def _approved_sample_image(image: str) -> bool:
+    try:
+        _PUBLISHED_IMAGE.validate_python(image)
+    except ValidationError:
+        return False
+    return _approved_image(image)
 
 
 def _sample_agent_id(tenant_id: str) -> UUID:
@@ -126,7 +136,7 @@ async def _sample_is_deployed(
 
 async def list_samples(tenant_id: str) -> dict:
     image = get_settings().console_sample_image
-    if not image or not _approved_image(image):
+    if not image or not _approved_sample_image(image):
         return {"items": []}
 
     sample_agent = _sample_agent_id(tenant_id)
@@ -150,7 +160,8 @@ async def deploy_sample(tenant_id: str, sample_id: str) -> dict:
     image = get_settings().console_sample_image
     if sample_id != _SAMPLE_ID or not image:
         raise ServiceError(404, "not_found", "Sample not found")
-    _require_approved_image(image)
+    if not _approved_sample_image(image):
+        raise ServiceError(422, "unapproved_image", "Sample image must be an operator-approved sha256 digest")
 
     sample_agent = _sample_agent_id(tenant_id)
     agent_id = str(sample_agent)

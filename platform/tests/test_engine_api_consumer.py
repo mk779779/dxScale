@@ -288,6 +288,13 @@ async def test_v1_sample_deploy_uses_current_approved_image_and_workspace(engine
         assert_error(
             await owner.post(SAMPLE_DEPLOY, json={}, headers=WORKSPACE_A), 422, "unapproved_image",
         )
+        malformed = "registry.example.invalid/fixture!@sha256:" + "a" * 64
+        engine_api.approved_agent_images.append(malformed)
+        engine_api.console_sample_image = malformed
+        assert response_json(await owner.get(SAMPLES, headers=WORKSPACE_A), 200) == {"items": []}
+        assert_error(
+            await owner.post(SAMPLE_DEPLOY, json={}, headers=WORKSPACE_A), 422, "unapproved_image",
+        )
 
         engine_api.console_sample_image = FIRST_IMAGE
         assert (await owner.get(SAMPLES)).status_code == 422

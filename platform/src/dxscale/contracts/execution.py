@@ -1,9 +1,14 @@
 """Versioned internal execution boundary; never include credentials in workflow inputs."""
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+PublishedImage = Annotated[str, Field(
+    min_length=72, max_length=512,
+    pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._:/-]*@sha256:[a-f0-9]{64}$",
+)]
 
 
 class Contract(BaseModel):

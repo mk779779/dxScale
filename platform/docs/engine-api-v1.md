@@ -34,7 +34,7 @@ An attempt to create an agent with an existing name can surface an internal serv
 
 ## Deploy the configured sample
 
-Set `DXSCALE_CONSOLE_SAMPLE_IMAGE` on the API to the published LangGraph sample image's full digest-pinned reference. Add the same reference to `DXSCALE_APPROVED_AGENT_IMAGES` on both the API and the worker. The console uses the configured image, public example entrypoint and fixed execution limits. The sample needs no model-provider key.
+Set `DXSCALE_CONSOLE_SAMPLE_IMAGE` on the API to the published LangGraph sample image's full digest-pinned reference. Add the same reference to `DXSCALE_APPROVED_AGENT_IMAGES` on the API. The console uses the configured image, public example entrypoint and fixed execution limits. The sample needs no model-provider key.
 
 For both sample routes, send `X-DxScale-Expected-Workspace` with the `tenant.id` from `GET /v1/console/overview`. Send the header on `POST /v1/sessions` and `POST /v1/sessions/{session_id}/runs` when issuing a request from the same console workspace. The header is optional on those two existing routes. Authentication supplies the actual workspace. A discrepancy returns 409 `workspace_mismatch` before the operation runs. Reopen the console workspace before retrying a stale action.
 

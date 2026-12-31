@@ -4,7 +4,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from dxscale.contracts.capabilities import validate_capabilities
-from dxscale.contracts.execution import ExecutionLimits
+from dxscale.contracts.execution import ExecutionLimits, PublishedImage
 
 Identifier = Annotated[str, StringConstraints(min_length=1, max_length=128)]
 RunState = Literal["queued", "running", "completed", "failed", "cancelled"]
@@ -19,10 +19,7 @@ class AgentCreate(Request):
 
 
 class VersionCreate(Request):
-    image: str = Field(
-        min_length=72, max_length=512,
-        pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._:/-]*@sha256:[a-f0-9]{64}$",
-    )
+    image: PublishedImage
     entrypoint: list[str] = Field(min_length=1, max_length=64)
     allowed_tools: list[str] = Field(default_factory=list, max_length=64)
 
