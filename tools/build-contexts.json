@@ -5,6 +5,7 @@
       ".dockerignore",
       "Dockerfile",
       "alembic.ini",
+      "azure-runtime-rpms.txt",
       "console/index.html",
       "console/package-lock.json",
       "console/package.json",
