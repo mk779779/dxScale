@@ -57,6 +57,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Run offline release and qualification tests
+        run: |
+          python3 -B -m unittest discover -s tools -p test_release_engine.py
+          python3 -B -m unittest discover -s tools/qualification
+
       - name: Install OCI tooling
         run: |
           sudo apt-get update -qq
