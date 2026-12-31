@@ -38,3 +38,22 @@ Use the [v1 engine contract](platform/docs/engine-api-v1.md) to register an appr
 GitHub Actions runs platform tests and validates the console with type checks, tests and a build for pull requests to `main` and pushes to `main`. Build output stays on the runner.
 
 Run the platform Python tests with `cd platform && uv run --frozen pytest -q`. Run console checks with `cd platform/console && npm ci --ignore-scripts && npm run typecheck && npm test && npm run build` in a Node 22 environment. Only the exact committed entries in [the build context manifest](tools/build-contexts.json) are staged for image builds.
+
+### Offline LangGraph contract check
+
+From `platform/`, with the CLI dependencies installed, supply a managed LangGraph
+source directory with a Python script and hashed `requirements.txt`, and a
+separate directory containing your own `request.json`, `result.json`, and
+`events.jsonl` execution samples.
+
+```sh
+uv run --offline --frozen dxscale check-agent /path/to/project --samples /path/to/samples
+```
+
+The command checks the Python entrypoint, hashed requirements, and sample
+schemas without making network requests or running the agent. It resolves
+script paths under `/app` for the managed layout and `/opt/agent` for the
+self-hosted example relative to the source directory. It reports the
+requirements digest, event count, and whether `wheels/` contains staged files.
+Use `--require-staged-wheels` to require staged files. The check does not install
+or validate wheel contents.
