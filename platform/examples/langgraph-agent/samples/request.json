@@ -1,0 +1,10 @@
+{
+  "tenant_id": "example-tenant",
+  "run_id": "example-run",
+  "session_id": "example-session",
+  "agent_version_id": "example-version",
+  "image": "example.invalid/langgraph-agent@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "entrypoint": ["python", "/opt/agent/agent.py"],
+  "task": "{\"a\":2,\"b\":40}",
+  "workspace_key": "example-workspace"
+}

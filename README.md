@@ -8,7 +8,7 @@ dxScale is a self-hostable platform for building and running AI agents. The goal
 | --- | --- |
 | Local install | Ship a reproducible Docker Compose install with an operator console and a headless option. The first qualification deploys a sample agent, runs it, and reopens the saved result after restart. See [standalone install](https://github.com/mk779779/dxScale/issues/6) and [clean-install qualification](https://github.com/mk779779/dxScale/issues/8). |
 | Kubernetes | Install with Helm and operator-managed PostgreSQL, Temporal, and S3-compatible storage. See the [Kubernetes install guide](docs/kubernetes-install.md) and [qualification status](https://github.com/mk779779/dxScale/issues/14). |
-| Agent development | Give developers a starter project and a documented runtime contract so they can author, validate, package, deploy, and run their own agents against their dxScale installation. |
+| Agent development | Start from the LangGraph project below to author, validate, package, deploy and run an agent on your dxScale installation. |
 
 The Docker instructions below describe the current preview. Follow the [public roadmap](https://github.com/mk779779/dxScale/issues/1) for supported-install and release progress.
 
@@ -25,9 +25,9 @@ python3 tools/install.py probe
 
 Open [the local console](http://127.0.0.1:58000/console/) and enter the API key from the private operator file printed by the installer. For an API/CLI-only build, use `up --headless` and `probe --headless`. See the [operator guide](docs/local-install.md) for host requirements, the first workspace, trusted execution, backup, restore and teardown.
 
-## Provider-free example
+## Develop a custom agent
 
-The [one-tool LangGraph fixture](platform/examples/langgraph-agent/README.md) exercises the managed execution contract. It adds two integers to produce 42 and emits a tool event without model credentials. The fixture guide shows how to package, approve and run it through the local platform.
+Copy the [LangGraph starter](platform/examples/langgraph-agent/README.md), change its tool and validate it locally. The walkthrough builds and deploys the approved image by digest, then reopens the saved result and tool event in the console after a restart. The example runs without provider credentials.
 
 ## Engine API
 
