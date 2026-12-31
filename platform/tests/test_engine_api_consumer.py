@@ -105,6 +105,17 @@ async def test_v1_admission_replays_within_the_workspace(engine_api):
         replay = response_json(await owner.post(path, json=body, headers=RUN_HEADERS), 202)
         assert first["status"] == "queued"
         assert replay == first
+        defaults = {
+            "timeout_seconds": 3600,
+            "memory_mb": 2048,
+            "cpus": 1,
+            "max_cost_usd": 5,
+            "pids_limit": 128,
+        }
+        explicit_replay = await owner.post(
+            path, json={**body, "limits": defaults}, headers=RUN_HEADERS
+        )
+        assert response_json(explicit_replay, 202)["id"] == first["id"]
         conflict = await owner.post(
             path,
             json={**body, "task": "Changed task"},
@@ -129,12 +140,11 @@ async def test_v1_admission_replays_within_the_workspace(engine_api):
         foreign_path = f"/v1/sessions/{foreign_session}/runs"
         denied = await foreign.post(foreign_path, json=body, headers=RUN_HEADERS)
         assert_error(denied, 404, "not_found")
+        foreign_body = {**body, "agent_version_id": foreign_version["id"]}
+        conflict = await owner.post(foreign_path, json=foreign_body, headers=RUN_HEADERS)
+        assert_error(conflict, 409, "idempotency_conflict")
         independent = response_json(
-            await foreign.post(
-                foreign_path,
-                json={**body, "agent_version_id": foreign_version["id"]},
-                headers=RUN_HEADERS,
-            ),
+            await foreign.post(foreign_path, json=foreign_body, headers=RUN_HEADERS),
             202,
         )
         assert independent["id"] != first["id"]
