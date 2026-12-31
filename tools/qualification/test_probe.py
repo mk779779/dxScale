@@ -20,6 +20,7 @@ OWNER, OTHER, AGENT, VERSION, SESSION, RUN, ARTIFACT = (
 OWNER_TOKEN = "dxs_" + "a" * 43
 OTHER_TOKEN = "dxs_" + "b" * 43
 IMAGE = "registry.test/fixture@sha256:" + "c" * 64
+REBUILT_PLATFORM_IMAGE_ID = "sha256:" + "0" * 64
 RUN_PATH = f"/v1/runs/{RUN}"
 DETAIL_PATH = f"/v1/console/runs/{RUN}"
 AGENT_PATH = f"/v1/agents/{AGENT}"
@@ -190,10 +191,68 @@ class ProbeTest(unittest.TestCase):
             self.assertEqual(receipt["report"], before["report"])
             self.assertIn("baseline_report_match", receipt["checks"])
         self.report += b"\n"
-        status, receipt = self.cli("bad-restore", "after-restore", *flags)
+        status, receipt = self.cli(
+            "bad-restore", "after-restore", *flags, "--platform-image-id", REBUILT_PLATFORM_IMAGE_ID,
+        )
         self.assertEqual(status, 1, receipt)
         self.assertIn("Recovered report differs", receipt["failure"])
         self.assertEqual(self.mutations, [])
+
+    def test_restore_accepts_rebuilt_platform_image_and_records_destination_id(self):
+        status, before = self.cli("console", "console", "--run-id", RUN)
+        self.assertEqual(status, 0, before)
+        status, receipt = self.cli(
+            "restored", "after-restore", "--baseline", str(self.root / "console.json"),
+            "--operator-evidence-sha256", "a" * 64, "--platform-image-id", REBUILT_PLATFORM_IMAGE_ID,
+        )
+        self.assertEqual(status, 0, receipt)
+        self.assertNotEqual(before["candidate"]["platform_image_id"], REBUILT_PLATFORM_IMAGE_ID)
+        self.assertEqual(
+            receipt["candidate"], {**before["candidate"], "platform_image_id": REBUILT_PLATFORM_IMAGE_ID},
+        )
+        for key in ("ids", "workspaces", "snapshot_sha256", "report"):
+            self.assertEqual(receipt[key], before[key])
+        self.assertIn("baseline_snapshot_match", receipt["checks"])
+        self.assertIn("baseline_report_match", receipt["checks"])
+        self.assertEqual(self.mutations, [])
+
+    def test_recovery_rejects_changed_source_fixture_or_restart_image(self):
+        status, before = self.cli("console", "console", "--run-id", RUN)
+        self.assertEqual(status, 0, before)
+        flags = ("--baseline", str(self.root / "console.json"), "--operator-evidence-sha256", "a" * 64)
+        cases = (
+            ("after-restore", "--source-sha", "1" * 40, "Recovery source and fixture image"),
+            ("after-restore", "--fixture-source-sha", "2" * 40, "Recovery source and fixture image"),
+            ("after-restore", "--fixture-image", "registry.test/fixture@sha256:" + "3" * 64,
+             "Recovery source and fixture image"),
+            ("after-restart", "--platform-image-id", REBUILT_PLATFORM_IMAGE_ID, "Restart platform image ID"),
+        )
+        for phase, flag, value, failure in cases:
+            with (
+                self.subTest(phase=phase, flag=flag),
+                patch.object(self, "request", side_effect=AssertionError("request unexpectedly made")),
+            ):
+                status, receipt = self.cli(f"bad-{flag[2:]}", phase, *flags, flag, value)
+                self.assertEqual(status, 1, receipt)
+                self.assertIn(failure, receipt["failure"])
+
+    def test_restore_rejects_malformed_baseline_image_id(self):
+        status, before = self.cli("console", "console", "--run-id", RUN)
+        self.assertEqual(status, 0, before)
+        baseline_path = self.root / "console.json"
+        for index, invalid in enumerate((None, "sha256:abc", "f" * 64)):
+            before["candidate"]["platform_image_id"] = invalid
+            baseline_path.write_text(json.dumps(before))
+            with (
+                self.subTest(invalid=invalid),
+                patch.object(self, "request", side_effect=AssertionError("request unexpectedly made")),
+            ):
+                status, receipt = self.cli(
+                    f"bad-baseline-{index}", "after-restore", "--baseline", str(baseline_path),
+                    "--operator-evidence-sha256", "a" * 64, "--platform-image-id", REBUILT_PLATFORM_IMAGE_ID,
+                )
+                self.assertEqual(status, 1, receipt)
+                self.assertIn("Baseline platform image ID must be a sha256 digest", receipt["failure"])
 
     def test_cross_workspace_leak_blocks_pass(self):
         self.leak = True

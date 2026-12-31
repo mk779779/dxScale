@@ -423,10 +423,29 @@ def execute(args, receipt):
         require(
             baseline.get("schema_version") == 1 and baseline.get("status") == "passed"
             and baseline.get("phase") in ("api", "console")
-            and baseline.get("candidate") == receipt["candidate"]
             and baseline.get("workspaces") == receipt["workspaces"],
-            "Baseline must pass on the same candidate and workspace pair",
+            "Baseline must pass on the same workspace pair",
         )
+        candidate = receipt["candidate"]
+        baseline_candidate = baseline.get("candidate")
+        require(
+            isinstance(baseline_candidate, dict) and baseline_candidate.keys() == candidate.keys(),
+            "Baseline must contain the candidate provenance",
+        )
+        baseline_image_id = baseline_candidate["platform_image_id"]
+        require(
+            isinstance(baseline_image_id, str) and re.fullmatch(DIGEST, baseline_image_id),
+            "Baseline platform image ID must be a sha256 digest",
+        )
+        require(
+            all(baseline_candidate[key] == candidate[key] for key in (
+                "source_sha", "fixture_source_sha", "fixture_image",
+            )),
+            "Recovery source and fixture image must match the baseline",
+        )
+        if args.phase == "after-restart":
+            require(candidate["platform_image_id"] == baseline_image_id,
+                    "Restart platform image ID must match the baseline")
         receipt["ids"].update({
             key: checked_id(baseline["ids"][key], key)
             for key in ("run", "agent", "version", "session")

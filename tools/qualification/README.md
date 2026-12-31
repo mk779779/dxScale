@@ -1,73 +1,189 @@
 # Standalone qualification probe
 
-Run the probe inside the dedicated disposable Linux VM used for the [local platform preview](../../README.md). Use the public source candidate, the synthetic LangGraph example from the reviewed fixture commit, and two fresh synthetic workspaces. The probe uses Python 3.12+ and talks directly to IPv4 loopback. It uses the normal public API and console projections. Keep provider credentials out of the VM and verify the approved fixture can execute under the reviewed worker egress policy.
+Use a dedicated disposable Linux Docker host, the reviewed integrated public
+source commit and two fresh synthetic workspaces. The probe requires Python 3.12+
+and calls the API and console projections on IPv4 loopback. Keep provider
+credentials out of the host and run only the reviewed local LangGraph image.
 
-This probe covers the trusted, approved immutable image path present at baseline `8c95956f7e5dd16a3cb6b6f7175abd58382bcb18`. Review and qualify the installer, recovery, console and API heads before combining evidence for this milestone. Signed-in source import and imported-agent sandboxing require follow-on qualification. [Installer and recovery #6](https://github.com/mk779779/dxscale-source/issues/6), [operator console #7](https://github.com/mk779779/dxscale-source/issues/7), [engine API #4](https://github.com/mk779779/dxscale-source/issues/4).
+The candidate must include the installer and recovery procedures in
+`docs/local-install.md`, the installer’s `--sample-image` option, the approved
+sample API and the console’s **Sample agents** panel. If these are pending on
+main, use the reviewed combined candidate and record each contributing SHA.
+[Installer and recovery #6](https://github.com/mk779779/dxscale-source/issues/6),
+[operator console #7](https://github.com/mk779779/dxscale-source/issues/7),
+[engine API #4](https://github.com/mk779779/dxscale-source/issues/4).
 
 ## Fresh boot and provenance
 
-1. Use the reviewed installer procedure from a clean VM. For baseline preview work, use the root README and the reviewed immutable digest of the [LangGraph example image](../../platform/examples/langgraph-agent/README.md). Add that specific reference to `DXSCALE_APPROVED_AGENT_IMAGES` and enable the operator-controlled `trusted-worker` profile only in the isolated preview VM. Record image and worker readiness and confirm only the expected ports bind to loopback.
-2. Record UTC time, VM OS and architecture, Docker and Compose versions, installed public commit, fixture source commit, platform image ID, fixture image digest, and resolved service image digests. Record the commands, exit codes and redacted diagnostic lines in a separate operator log. Collect selected image ID or digest fields from Docker inspections and avoid storing rendered configuration or full inspect output, which can contain credentials.
-3. Provision the workspaces with the reviewed installer procedure. In the current preview, use the `preview` function and private `preview_dir` from the root README to capture each bootstrap JSON directly in a private file.
+From the reviewed checkout on the Linux host, use a fresh state directory and
+the same system Docker daemon for the installer, fixture and inspection.
 
-   ```sh
-   umask 077
-   qualification_dir=$(mktemp -d "$preview_dir/qualification.XXXXXX")
-   preview exec -T api python -m dxscale.services.bootstrap --name qualification-owner \
-     > "$qualification_dir/owner.json"
-   preview exec -T api python -m dxscale.services.bootstrap --name qualification-other \
-     > "$qualification_dir/other.json"
-   ```
+```sh
+set -eu
+umask 077
+qualification_dir=$(mktemp -d)
+state="$qualification_dir/install"
+source_sha=$(git rev-parse HEAD)
+fixture_source_sha=$source_sha
+example=platform/examples/langgraph-agent
+repository=127.0.0.1:55000/dxscale/langgraph
+tag="$repository:$fixture_source_sha"
 
-## API and signed-in browser
+install_dxscale() { python3 tools/install.py --state-dir "$state" "$@"; }
+dock() { env -u DOCKER_CONTEXT -u DOCKER_HOST docker --host unix:///var/run/docker.sock "$@"; }
 
-Set `qualification_source`, `qualification_fixture_source`, `qualification_platform_id`, and `qualification_fixture_image` to the exact observed identifiers. The platform ID is the running container's `sha256:…` image ID. The fixture image is the repository-qualified `image@sha256:…` registered for execution. Run these commands from the public checkout.
+install_dxscale up --sample-registry
+python3 tools/stage_context.py langgraph "$qualification_dir/fixture"
+dock build --tag "$tag" "$qualification_dir/fixture"
+dock push "$tag"
+```
+
+Set `digest` to the manifest `sha256:…` printed by the push. Start the worker
+with that digest as both the approved image and the console sample image.
+
+```sh
+image="$repository@${digest:?Set digest from the registry push}"
+dock pull "$image"
+start_sample() {
+  install_dxscale up --sample-registry --trusted-worker \
+    --approved-image "$image" --sample-image "$image"
+}
+start_sample
+install_dxscale probe
+install_dxscale ps
+
+project=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["project"])' \
+  "$state/credentials/installation.json")
+api_container() {
+  dock ps --no-trunc --quiet --filter "label=com.docker.compose.project=$project" \
+    --filter label=com.docker.compose.service=api
+}
+api_image_id() { dock inspect --format '{{.Image}}' "$(api_container)"; }
+api=$(api_container)
+platform_image_id=$(api_image_id)
+owner_json="$state/credentials/operator.json"
+other_json="$qualification_dir/other.json"
+dock exec "$api" python -m dxscale.services.bootstrap --name qualification-other > "$other_json"
+```
+
+Use the installer’s first operator JSON as the owner credential. Bootstrap the
+second workspace once and retain both files privately for recovery. Record UTC
+time, Linux version and architecture, Docker and Compose versions, installer
+revision, fixture source SHA, API image ID and fixture manifest digest. Include
+the resolved service image IDs and repository digests, ready services, actual
+loopback port bindings and the worker’s reviewed network policy. Record
+commands, exit statuses and redacted observations. Select inspection fields
+individually and keep credentials, archives and raw configuration private.
+
+## API, CLI and signed-in console
 
 ```sh
 qualification_probe() {
-  qualification_phase=$1
+  phase=$1
   shift
-  python3 -B tools/qualification/probe.py "$qualification_phase" --confirm-disposable \
-    --owner-key-file "$qualification_dir/owner.json" \
-    --other-key-file "$qualification_dir/other.json" \
-    --source-sha "$qualification_source" --fixture-source-sha "$qualification_fixture_source" \
-    --platform-image-id "$qualification_platform_id" --fixture-image "$qualification_fixture_image" \
-    "$@"
+  python3 -B tools/qualification/probe.py "$phase" --confirm-disposable \
+    --owner-key-file "$owner_json" --other-key-file "$other_json" \
+    --source-sha "$source_sha" --fixture-source-sha "$fixture_source_sha" \
+    --platform-image-id "$platform_image_id" --fixture-image "$image" "$@"
 }
 qualification_probe api --receipt "$qualification_dir/api.json"
 ```
 
-Use `--port` for an alternate install port bound to `127.0.0.1`. The API phase verifies that deployment rejects mutable and unapproved image references, registers the approved fixture version and launches one run. It verifies that the same submission with the same idempotency key retains its run ID and that a changed task with the same key is rejected. It checks the saved result, release digest, session/agent bindings, tool event, and managed `report.json` download. It validates both bootstrap credentials against distinct tenant IDs and checks that the second credential cannot read the first workspace's agent, version list, session, run, event stream, or report.
+The API phase rejects mutable and unapproved image references, registers the
+approved release and invokes it. It verifies idempotent replay, a changed-task
+conflict, the saved result and event, and download of the managed `report.json`.
+It verifies the second workspace cannot read the owner’s agent, versions,
+session, run, console details, event stream or report.
 
-For browser evidence, sign into `http://127.0.0.1:58000/console/` from inside the VM as the owner workspace through the configured sign-in path. With the baseline console, open **Deploy an agent**, use a new agent name and the approved fixture image, enter `["python","/opt/agent/agent.py"]` as the entrypoint, and leave allowed tools empty. The fixture uses a local LangGraph tool. Set the deployment and run limits compatibly. The API probe uses a 120-second timeout, 512 MiB memory and a $0.01 budget ceiling. Choose **Launch a run**, select the saved version, create a new session, and submit `{"a":2,"b":40}` as the task. Observe the completed result of 42, one tool event and zero cost, then reopen the run from **Runs**. Sign in separately as the second workspace and attempt to open the same run URL. Record what the browser showed without capturing credentials. Copy the owner run UUID from the browser into `qualification_console_run_id` and cross-check it:
+For CLI parity, deploy the same digest through the packaged CLI, invoke the
+fixture in a fresh session, and record completion, result 42 and the tool event.
 
 ```sh
-qualification_probe console --run-id "$qualification_console_run_id" \
+sed "s|SAMPLE_IMAGE_DIGEST|$image|" "$example/dxscale.yaml.example" \
+  > "$qualification_dir/dxscale.yaml"
+json_id() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["id"])' "$1"; }
+
+install_dxscale cli deploy "$qualification_dir/dxscale.yaml" > "$qualification_dir/cli-version.json"
+install_dxscale cli session > "$qualification_dir/cli-session.json"
+install_dxscale cli run "$(json_id "$qualification_dir/cli-session.json")" \
+  "$(json_id "$qualification_dir/cli-version.json")" --task "$(cat "$example/task.json")" \
+  > "$qualification_dir/cli-run.json"
+cli_run_id=$(json_id "$qualification_dir/cli-run.json")
+install_dxscale cli events "$cli_run_id" > "$qualification_dir/cli-events.jsonl"
+install_dxscale cli status "$cli_run_id" > "$qualification_dir/cli-status.json"
+```
+
+1. Open `http://127.0.0.1:58000/console/` on the qualification host and connect
+   as the owner using its `api_key` in the **Tenant API key** field.
+2. In **Sample agents**, choose **Deploy sample** on **LangGraph sample**. Edit
+   **Task** to `{ "b": 40, "a": 2 }` and choose **Run sample**. Verify result
+   42, zero model cost and the `tool.completed` event for `add_numbers`.
+3. Reopen the run from **Runs**. Record its UUID and full loopback console URL.
+   Use a separate browser context with the second workspace key and open that
+   same URL. Record the denial and absence of the owner result.
+4. Set `console_run_id` to the UUID from the owner browser and check the saved
+   server state. Keep browser observations in the operator log.
+
+```sh
+qualification_probe console --run-id "${console_run_id:?Set the owner browser run UUID}" \
   --receipt "$qualification_dir/console.json"
 ```
 
-The `console` phase reads the supplied run and proves its server state. The signed-in browser actions, including where the run originated, belong in the operator log. For a later source-import candidate, follow the reviewed signed-in import and builder procedure and record the imported source/ref, built digest and isolated runtime evidence.
-
 ## Restart and backup/restore readback
 
-Use the same pre-restart or pre-backup `api.json` or `console.json` baseline for both readbacks. Use the console baseline as well when qualifying the browser path.
+Keep the original passed console receipt as the baseline for both readbacks.
+The probe compares candidate identifiers, workspace identities, saved run,
+version, events and report bytes. Keep the baseline and both workspace keys
+with the private operator evidence.
 
-1. Restart the reviewed installation while retaining its persistent volumes. For the current preview the operator can use `preview --profile trusted-worker down` followed by `preview --profile trusted-worker up --detach --wait` in its authorized VM. Record the old/new container identities and volume continuity. Reopen the same run in the signed-in browser. Capture the exact commands, exit codes and browser observations in the restart log.
-2. Run the reviewed backup procedure against the synthetic install and restore to an independently initialized disposable VM or project with fresh storage. Record the source and destination storage identities, exact backup/restore commands and artifact checksums, covered stores and observed recovery time. Point the readback at that destination's local port and use the restored bootstrap identities. Confirm that it is serving the restored state from destination storage. Keep the source and destination evidence distinct.
-3. Set each evidence SHA variable below to the SHA-256 of its corresponding redacted operator log. These digests link operator evidence. The probe compares the saved run, release, events and downloaded report bytes against the baseline and repeats access checks.
+1. Drain runs and record the source container and volume identities. Run
+   `install_dxscale down`, then `start_sample` using the same state, and
+   `install_dxscale probe`. Record volume continuity, new container IDs and
+   the observed API image ID. In the owner browser, reopen the same saved
+   run URL and record result 42 and the original run ID.
+2. Follow the stopped backup and clean host restore in `docs/local-install.md`.
+   Use the same absolute `state` path and installing UID on a separate clean
+   Linux Docker host or VM. Record the destination daemon and prove its
+   state path and volumes are absent before restoring. Record source and
+   destination storage identities, exact commands and exit statuses, archive
+   checksums and recovery time. Include the metadata and Temporal databases,
+   object data, sample registry, worker directories and credentials.
+3. At the restored destination, use the original operator and second workspace
+   credentials over private transfer. From the recorded public source commit,
+   inspect and record the actual destination API image ID. A clean restore may
+   rebuild the API image. Repeat the browser read on the destination loopback
+   and run the readback there.
+   Confirm the restored stores are mounted on the destination before recording
+   a pass. Leave restore qualification pending if independent storage,
+   candidate identity or readback is unverified.
+
+Save the redacted logs as `restart.log` on the source and `restore.log` on the
+destination, in each host’s private `qualification_dir`. For restore, transfer
+the original `console.json` there and re-establish the shell variables and
+functions using the restored state and recorded candidate. Pass `--port` if the
+reviewed loopback target uses a port other than 58000.
 
 ```sh
+test "$(api_image_id)" = "$platform_image_id"
+restart_log_sha=$(sha256sum "$qualification_dir/restart.log" | cut -d ' ' -f 1)
 qualification_probe after-restart --baseline "$qualification_dir/console.json" \
-  --operator-evidence-sha256 "$qualification_restart_log_sha" \
+  --operator-evidence-sha256 "$restart_log_sha" \
   --receipt "$qualification_dir/after-restart.json"
+```
+
+```sh
+platform_image_id=$(api_image_id)
+restore_log_sha=$(sha256sum "$qualification_dir/restore.log" | cut -d ' ' -f 1)
 qualification_probe after-restore --baseline "$qualification_dir/console.json" \
-  --operator-evidence-sha256 "$qualification_restore_log_sha" \
+  --operator-evidence-sha256 "$restore_log_sha" \
   --receipt "$qualification_dir/after-restore.json"
 ```
 
-If the reviewed backup/restore procedure or a fresh destination is pending, leave the restore result pending. A report match establishes readback for the sampled fixture only. Record broader backup coverage, including Temporal and workspace/execution state, from the reviewed operator procedure.
-
-Receipts contain scoped check names, operator-supplied candidate identifiers, synthetic workspace/fixture IDs, timestamps, deterministic result, and content hashes. Keep them with the private bootstrap files and operator logs. The script never follows redirects and the report comes from the same-origin authenticated console download. A failed probe exits nonzero and retains its completed checks and any known IDs in its new receipt. Read the receipt before retrying a mutating API phase. Use a new receipt for each attempt. The probe bounds each HTTP request and waits at most 150 seconds for a terminal run by default.
+Receipts cover the sampled approved-image fixture. They include synthetic IDs,
+candidate identifiers, timestamps, results and content hashes. Keep them
+private, and share redacted evidence. A failed probe exits nonzero and retains
+its completed checks and known IDs. Read its receipt before retrying a mutating
+API phase and use a new receipt path for each attempt.
 
 ## Offline harness checks
 
