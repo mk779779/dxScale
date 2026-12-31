@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from dxscale.api.schemas import ServiceFailure
 from dxscale.services import auth
 from dxscale.services.errors import ServiceError
 
@@ -23,12 +24,13 @@ MAX_AGE = 28800
 _SECRET = secrets.token_bytes(32)
 _ID = r"[A-Za-z0-9_-]{1,128}"
 _READ = re.compile(
-    rf"/v1/(?:console/overview|console/runs/{_ID}(?:/artifacts/{_ID}/download)?|"
+    rf"/v1/(?:console/(?:overview|samples)|console/runs/{_ID}(?:/artifacts/{_ID}/download)?|"
     rf"agents(?:/{_ID}(?:/versions)?)?|sessions(?:/{_ID})?|"
     rf"runs(?:/{_ID}(?:/events|/artifacts)?)?)"
 )
 _WRITE = re.compile(
-    rf"/v1/(?:agents(?:/{_ID}/versions)?|sessions(?:/{_ID}/runs)?|runs/{_ID}/cancel)"
+    rf"/v1/(?:agents(?:/{_ID}/versions)?|sessions(?:/{_ID}/runs)?|"
+    rf"runs/{_ID}/cancel|console/samples/{_ID}/deploy)"
 )
 
 
@@ -92,8 +94,22 @@ def valid(token, key):
         return False
 
 
-@router.post("/v1/console/session")
+@router.post("/v1/console/session", responses={
+    200: {
+        "description": "Loopback operator session opened",
+        "content": {"application/json": {"schema": {
+            "type": "object",
+            "required": ["mode"],
+            "properties": {"mode": {"type": "string", "const": "local_admin"}},
+        }}},
+        "headers": {"Set-Cookie": {"schema": {"type": "string"}}},
+    },
+    401: {"model": ServiceFailure, "description": "Loopback session unavailable or credentials invalid"},
+    403: {"model": ServiceFailure, "description": "Origin or workspace admin role denied"},
+    503: {"model": ServiceFailure, "description": "Configured workspace credential unavailable"},
+})
 async def open_session(request: Request):
+    """Open the configured workspace's same-origin loopback browser session."""
     parsed = trusted(request)
     key = await owner_key()
     value = str(int(time.time()) + MAX_AGE) + "." + secrets.token_hex(16)

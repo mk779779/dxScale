@@ -1,6 +1,7 @@
 import asyncio
 import os
 from decimal import Decimal
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -10,7 +11,7 @@ from sqlalchemy import select
 from dxscale.contracts.execution import ExecutionEvent, ExecutionResult
 from dxscale.db.models import Agent, AgentVersion, Base, Outbox, Session, Tenant
 from dxscale.db.session import configure_database, dispose_database
-from dxscale.services import runs
+from dxscale.services import registry, runs
 from dxscale.services.errors import ServiceError
 
 
@@ -63,6 +64,24 @@ async def test_concurrent_admission_one_session(data):
     results = await asyncio.gather(admit(data, "a"), admit(data, "b"), return_exceptions=True)
     assert sum(isinstance(x, dict) for x in results) == 1
     assert sum(isinstance(x, ServiceError) for x in results) == 1
+
+
+async def test_concurrent_sample_deploy_returns_one_persisted_version(data, monkeypatch):
+    factory, tenant_id, _, _ = data
+    image = "registry.example.invalid/sample@sha256:" + "a" * 64
+    settings = SimpleNamespace(approved_agent_images=[image], console_sample_image=image)
+    monkeypatch.setattr(registry, "get_settings", lambda: settings)
+
+    first, second = await asyncio.gather(
+        registry.deploy_sample(tenant_id, "langgraph"),
+        registry.deploy_sample(tenant_id, "langgraph"),
+    )
+    assert first == second
+    async with factory() as db:
+        versions = await db.scalars(select(AgentVersion).where(
+            AgentVersion.tenant_id == tenant_id, AgentVersion.agent_id == first["agent_id"],
+        ))
+        assert [(row.id, row.image) for row in versions] == [(first["agent_version_id"], image)]
 
 
 async def test_terminal_event_capacity(data):
