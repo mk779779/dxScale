@@ -27,6 +27,10 @@ on:
         description: Published predecessor image by digest (empty for a source-built predecessor)
         type: string
         required: false
+      enforce_scan:
+        description: Fail qualification on High or Critical findings
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -77,7 +81,14 @@ jobs:
           python3 tools/release_engine.py build --version="$VERSION" --platform linux/amd64 --output "$RELEASE_DIR"
 
       - name: Inventory the exact image
-        run: bash tools/release/inventory.sh "$RELEASE_DIR" report
+        env:
+          ENFORCE_SCAN: ${{ github.event_name == 'workflow_dispatch' && inputs.enforce_scan }}
+        run: |
+          mode=report
+          if [[ "$ENFORCE_SCAN" == true ]]; then
+            mode=enforce
+          fi
+          bash tools/release/inventory.sh "$RELEASE_DIR" "$mode"
 
       - name: Retain attribution evidence
         if: github.event_name == 'workflow_dispatch'
