@@ -31,7 +31,7 @@ done < /tmp/azure-runtime-rpms.txt
 sha256sum --check --strict SHA256SUMS
 INSTALL_INPUTS
 
-FROM azure_python AS python_base
+FROM azure_python AS patched_runtime
 # RPM 4.18 uses SOURCE_DATE_EPOCH for transaction IDs and package install times.
 ARG SOURCE_DATE_EPOCH=1798675200
 RUN --network=none --mount=type=bind,from=runtime_rpms,source=/runtime-rpms,target=/runtime-rpms <<'PATCH_RUNTIME'
@@ -43,6 +43,12 @@ rpmkeys --define '_pkgverify_level all' --checksig ./*.rpm
 rpm --define '_pkgverify_level all' -U ./*.rpm
 rpm --verifydb
 PATCH_RUNTIME
+
+# Copy the patched root filesystem so the exported image contains only current RPM files.
+FROM scratch AS python_base
+COPY --from=patched_runtime / /
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+CMD ["python3"]
 
 FROM python_base AS dependencies
 COPY --from=uv /uv /usr/local/bin/uv
