@@ -86,9 +86,20 @@ jobs:
 
       - name: Review qualification identity and reproduce approved OCI
         run: |
+          witness="$RUNNER_TEMP/qualified/engine-compatibility.json"
+          checksum=$(sha256sum "$witness" | cut -d' ' -f1)
           jq -e --arg source "$SOURCE_SHA" --arg version "$VERSION" --arg digest "$IMAGE_DIGEST" \
+            --arg checksum "$checksum" \
             '.source == $source and .version == $version and .digest == $digest and
-             (.rehearsal_sha256 | test("^[a-f0-9]{64}$"))' "$RUNNER_TEMP/qualified/qualified-engine.json" >/dev/null
+             .rehearsal_sha256 == $checksum' "$RUNNER_TEMP/qualified/qualified-engine.json" >/dev/null
+          jq -e --arg source "$SOURCE_SHA" --arg digest "$IMAGE_DIGEST" \
+            '.schema_version == 1 and .status == "passed" and
+             .candidate.source == $source and .candidate.digest == $digest and
+             .baseline.source != $source and .baseline.digest != $digest and
+             .restore.migration_head == .candidate.migration_head and
+             (.candidate.baseline_readback_checks | index("preserved_history_and_artifact") != null) and
+             (.restore.baseline_readback_checks | index("preserved_history_and_artifact") != null) and
+             (.restore.candidate_readback_checks | index("preserved_history_and_artifact") != null)' "$witness" >/dev/null
           python3 tools/release_engine.py build --version="$VERSION" --platform linux/amd64 --output "$RELEASE_DIR"
           python3 tools/release_engine.py verify "$RELEASE_DIR" --digest "$IMAGE_DIGEST"
           jq -e --arg version "$VERSION" '.version == $version' "$RELEASE_DIR/release.json" >/dev/null
@@ -98,10 +109,11 @@ jobs:
 
       - name: Record contract checksums
         run: |
-          cp "$RUNNER_TEMP/qualified/qualified-engine.json" "$RELEASE_DIR/"
+          cp "$RUNNER_TEMP/qualified/qualified-engine.json" \
+            "$RUNNER_TEMP/qualified/engine-compatibility.json" "$RELEASE_DIR/"
           cd "$RELEASE_DIR"
           sha256sum release.json openapi.json migrations.json manifest-v1.schema.json \
-            sbom.spdx.json qualified-engine.json > SHA256SUMS
+            manifest.oci.json sbom.spdx.json qualified-engine.json engine-compatibility.json > SHA256SUMS
 
       - name: Authenticate to the approved registry
         env:
@@ -157,4 +169,4 @@ jobs:
           cd "$RELEASE_DIR"
           gh release create "v$VERSION" --verify-tag --title "dxScale engine v$VERSION" \
             --notes-file "$RUNNER_TEMP/notes.md" release.json openapi.json migrations.json \
-            manifest-v1.schema.json sbom.spdx.json qualified-engine.json SHA256SUMS
+            manifest-v1.schema.json manifest.oci.json sbom.spdx.json qualified-engine.json engine-compatibility.json SHA256SUMS
