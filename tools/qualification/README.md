@@ -58,7 +58,15 @@ api_container() {
   dock ps --no-trunc --quiet --filter "label=com.docker.compose.project=$project" \
     --filter label=com.docker.compose.service=api
 }
-api_image_id() { dock inspect --format '{{.Image}}' "$(api_container)"; }
+api_image_id() {
+  container=$(api_container)
+  if manifest=$(dock inspect --format '{{.ImageManifestDescriptor.Digest}}' "$container" 2>/dev/null) \
+      && printf '%s\n' "$manifest" | grep -Eq '^sha256:[a-f0-9]{64}$'; then
+    printf '%s\n' "$manifest"
+  else
+    dock inspect --format '{{.Image}}' "$container"
+  fi
+}
 api=$(api_container)
 platform_image_id=$(api_image_id)
 owner_json="$state/credentials/operator.json"
@@ -69,8 +77,10 @@ dock exec "$api" python -m dxscale.services.bootstrap --name qualification-other
 Use the installer’s first operator JSON as the owner credential. Bootstrap the
 second workspace once and retain both files privately for recovery. Record UTC
 time, Linux version and architecture, Docker and Compose versions, installer
-revision, fixture source SHA, API image ID and fixture manifest digest. Include
-the resolved service image IDs and repository digests, ready services, actual
+revision, fixture source SHA, API runtime image digest and fixture manifest digest.
+When Docker exposes the runtime manifest, use it for the restart comparison and
+record the attestation-bearing image index separately. Include the resolved
+service image IDs and repository digests, ready services, actual
 loopback port bindings and the worker’s reviewed network policy. Record
 commands, exit statuses and redacted observations. Select inspection fields
 individually and keep credentials, archives and raw configuration private.
@@ -107,6 +117,7 @@ install_dxscale cli deploy "$qualification_dir/dxscale.yaml" > "$qualification_d
 install_dxscale cli session > "$qualification_dir/cli-session.json"
 install_dxscale cli run "$(json_id "$qualification_dir/cli-session.json")" \
   "$(json_id "$qualification_dir/cli-version.json")" --task "$(cat "$example/task.json")" \
+  --timeout-seconds 120 --memory-mb 512 --max-cost-usd 0.01 \
   > "$qualification_dir/cli-run.json"
 cli_run_id=$(json_id "$qualification_dir/cli-run.json")
 install_dxscale cli events "$cli_run_id" > "$qualification_dir/cli-events.jsonl"
