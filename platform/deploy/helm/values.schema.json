@@ -1,0 +1,196 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["image", "migration", "database", "temporal", "artifactStore", "execution", "api", "dispatcher", "worker", "ingress"],
+  "properties": {
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "digest", "pullPolicy", "pullSecrets"],
+      "properties": {
+        "repository": {
+          "type": "string",
+          "pattern": "^([a-z0-9.-]+(:[0-9]+)?/)?[a-z0-9]+([._-]+[a-z0-9]+)*(/[a-z0-9]+([._-]+[a-z0-9]+)*)*$"
+        },
+        "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "pullPolicy": { "enum": ["Always", "IfNotPresent"] },
+        "pullSecrets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name"],
+            "properties": { "name": { "$ref": "#/definitions/dnsSubdomain" } }
+          }
+        }
+      }
+    },
+    "migration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["revision", "activeDeadlineSeconds", "resources"],
+      "properties": {
+        "revision": { "const": "023faa0f1acb" },
+        "activeDeadlineSeconds": { "type": "integer", "minimum": 30, "maximum": 600 },
+        "resources": { "$ref": "#/definitions/resources" }
+      }
+    },
+    "database": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["migration", "api", "dispatcher", "worker"],
+      "properties": {
+        "migration": { "$ref": "#/definitions/databaseRole" },
+        "api": { "$ref": "#/definitions/databaseRole" },
+        "dispatcher": { "$ref": "#/definitions/databaseRole" },
+        "worker": { "$ref": "#/definitions/databaseRole" }
+      }
+    },
+    "temporal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["address", "namespace", "taskQueue"],
+      "properties": {
+        "address": { "type": "string", "pattern": "^[^/\\s]+:[0-9]{1,5}$" },
+        "namespace": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "taskQueue": { "type": "string", "minLength": 1, "maxLength": 255 }
+      }
+    },
+    "artifactStore": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["region", "bucket", "credentials"],
+      "properties": {
+        "endpointUrl": { "$ref": "#/definitions/optionalHttpUrl" },
+        "publicEndpointUrl": { "$ref": "#/definitions/optionalHttpUrl" },
+        "region": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+        "bucket": { "$ref": "#/definitions/dnsSubdomain" },
+        "credentials": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "accessKeyIdKey", "secretAccessKeyKey"],
+          "properties": {
+            "name": { "$ref": "#/definitions/dnsSubdomain" },
+            "accessKeyIdKey": { "$ref": "#/definitions/secretKey" },
+            "secretAccessKeyKey": { "$ref": "#/definitions/secretKey" }
+          }
+        }
+      }
+    },
+    "execution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sampleImage"],
+      "properties": {
+        "sampleImage": {
+          "type": "string",
+          "pattern": "^([a-z0-9.-]+(:[0-9]+)?/)?[a-z0-9]+([._-]+[a-z0-9]+)*(/[a-z0-9]+([._-]+[a-z0-9]+)*)*@sha256:[0-9a-f]{64}$"
+        }
+      }
+    },
+    "api": { "$ref": "#/definitions/serviceWorkload" },
+    "dispatcher": { "$ref": "#/definitions/serviceWorkload" },
+    "worker": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["namespace", "concurrency", "state", "resources"],
+      "properties": {
+        "namespace": { "$ref": "#/definitions/dnsLabel" },
+        "concurrency": { "type": "integer", "minimum": 1, "maximum": 8 },
+        "state": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["existingClaim", "size"],
+          "properties": {
+            "existingClaim": { "anyOf": [{ "const": "" }, { "$ref": "#/definitions/dnsSubdomain" }] },
+            "storageClassName": {
+              "anyOf": [{ "type": "null" }, { "const": "" }, { "$ref": "#/definitions/dnsSubdomain" }]
+            },
+            "size": { "$ref": "#/definitions/quantity" }
+          }
+        },
+        "resources": { "$ref": "#/definitions/resources" }
+      }
+    },
+    "ingress": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "className", "host", "tlsSecretName", "annotations"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "className": { "type": "string" },
+        "host": { "type": "string" },
+        "tlsSecretName": { "type": "string" },
+        "annotations": { "type": "object", "additionalProperties": { "type": "string" } }
+      },
+      "if": { "properties": { "enabled": { "const": true } } },
+      "then": {
+        "properties": {
+          "className": { "$ref": "#/definitions/dnsSubdomain" },
+          "host": { "$ref": "#/definitions/dnsSubdomain" },
+          "tlsSecretName": { "$ref": "#/definitions/dnsSubdomain" }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "dnsLabel": {
+      "type": "string",
+      "maxLength": 63,
+      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+    },
+    "dnsSubdomain": {
+      "type": "string",
+      "maxLength": 253,
+      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+    },
+    "secretKey": { "type": "string", "pattern": "^[a-zA-Z0-9._-]+$", "maxLength": 253 },
+    "databaseRole": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["secretRef"],
+      "properties": {
+        "secretRef": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "key"],
+          "properties": {
+            "name": { "$ref": "#/definitions/dnsSubdomain" },
+            "key": { "$ref": "#/definitions/secretKey" }
+          }
+        }
+      }
+    },
+    "optionalHttpUrl": { "type": "string", "pattern": "^(https?://[^/?#@\\s]+)?$" },
+    "quantity": { "type": "string", "pattern": "^[1-9][0-9]*(m|Ki|Mi|Gi|Ti|k|M|G|T)?$" },
+    "resourceQuantities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cpu", "memory", "ephemeral-storage"],
+      "properties": {
+        "cpu": { "$ref": "#/definitions/quantity" },
+        "memory": { "$ref": "#/definitions/quantity" },
+        "ephemeral-storage": { "$ref": "#/definitions/quantity" }
+      }
+    },
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requests", "limits"],
+      "properties": {
+        "requests": { "$ref": "#/definitions/resourceQuantities" },
+        "limits": { "$ref": "#/definitions/resourceQuantities" }
+      }
+    },
+    "serviceWorkload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["replicas", "resources"],
+      "properties": {
+        "replicas": { "type": "integer", "minimum": 1, "maximum": 10 },
+        "resources": { "$ref": "#/definitions/resources" }
+      }
+    }
+  }
+}

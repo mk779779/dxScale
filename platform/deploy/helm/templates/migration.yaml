@@ -1,0 +1,42 @@
+{{- $scope := dict "root" . "role" "migration" -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "dxscale.name" $scope }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "dxscale.labels" $scope | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  activeDeadlineSeconds: {{ .Values.migration.activeDeadlineSeconds }}
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        {{- include "dxscale.labels" $scope | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      restartPolicy: Never
+      securityContext:
+        {{- include "dxscale.podSecurity" . | nindent 8 }}
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: migration
+          {{- include "dxscale.image" . | nindent 10 }}
+          command: [python, "-c"]
+          args:
+            - |
+              {{- .Files.Get "files/migrate.py" | nindent 14 }}
+          env:
+            {{- include "dxscale.databaseEnv" .Values.database.migration.secretRef | nindent 12 }}
+            {{- include "dxscale.schemaEnv" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.migration.resources | nindent 12 }}
+          securityContext:
+            {{- include "dxscale.containerSecurity" . | nindent 12 }}

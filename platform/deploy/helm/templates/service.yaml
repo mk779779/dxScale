@@ -1,0 +1,14 @@
+{{- $scope := dict "root" . "role" "api" -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "dxscale.name" $scope }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "dxscale.labels" $scope | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "dxscale.labels" $scope | nindent 4 }}
+  ports:
+    - {name: http, port: 80, targetPort: http}
