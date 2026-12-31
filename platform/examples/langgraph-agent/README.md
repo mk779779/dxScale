@@ -81,10 +81,11 @@ dock() { env -u DOCKER_CONTEXT -u DOCKER_HOST docker --host unix:///var/run/dock
 install_dxscale up --sample-registry
 repository=127.0.0.1:55000/dxscale/langgraph-multiply-numbers
 tag="$repository:$(git -C "$project" rev-parse HEAD)"
-dock build --tag "$tag" "$project"
+git -C "$project" archive HEAD Dockerfile agent.py requirements.txt | dock build --tag "$tag" -
 dock push "$tag"
 ```
 
+The build context contains the three committed runtime files.
 Set `digest` to the manifest digest printed by `docker push`, including its
 `sha256:` prefix. Pull the reviewed digest into the worker's Docker daemon and
 use its exact reference in the approval and deploy manifest.
