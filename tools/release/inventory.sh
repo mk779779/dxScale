@@ -9,6 +9,9 @@ release_dir=$(cd "$1" && pwd)
 mode=$2
 test "$(uname -sm)" = 'Linux x86_64'
 test -f "$release_dir/engine.oci.tar"
+skopeo inspect --raw "oci-archive:$release_dir/engine.oci.tar" > "$release_dir/manifest.oci.json"
+test "$(skopeo manifest-digest "$release_dir/manifest.oci.json")" = \
+  "$(jq -er '.image.digest' "$release_dir/release.json")"
 
 tools_dir=$(mktemp -d)
 trap 'rm -rf "$tools_dir"' EXIT
