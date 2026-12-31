@@ -1,6 +1,18 @@
-# dxScale source snapshot
+# dxScale
 
-This publicly viewable snapshot includes the managed-agent API, CLI, browser console, database migration, dispatcher, Docker worker and a synthetic LangGraph example. The dxScale project source has no separate project license. [Third-party attribution](THIRD_PARTY_NOTICES.md) covers the retained browser notices and records the dependency review still needed for distribution.
+dxScale is a self-hostable platform for building and running AI agents. The goal is to let you install it on your own machine or in your own cloud, create an agent or bring your own code, and deploy, run, and inspect it through the console, API, or CLI. You operate the installation and control where your agents and run data live.
+
+## Self-hosting roadmap
+
+| Capability | Scope |
+| --- | --- |
+| Local install | Ship a reproducible Docker Compose install with an operator console and a headless option. The first qualification deploys a sample agent, runs it, and reopens the saved result after restart. See [standalone install](https://github.com/mk779779/dxScale/issues/6) and [clean-install qualification](https://github.com/mk779779/dxScale/issues/8). |
+| Cloud deployment | Package the platform for Kubernetes and qualify install, upgrade, and recovery on a reference cloud first. Additional environments earn support through the same tests. |
+| Agent development | Give developers a starter project and a documented runtime contract so they can author, validate, package, deploy, and run their own agents against their dxScale installation. |
+
+The Docker instructions below describe the current preview. Follow the [public roadmap](https://github.com/mk779779/dxScale/issues/1) for supported-install and release progress.
+
+This repository contains the engine, API, CLI, and self-hosted operator console. The dxScale project source has no separate project license yet. See the [license decision](https://github.com/mk779779/dxScale/issues/3) and [third-party notices](THIRD_PARTY_NOTICES.md).
 
 ## Local Docker installation
 
