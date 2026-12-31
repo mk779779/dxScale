@@ -37,7 +37,7 @@ install_tool grype 0.124.0 eac3d7bfde660dcf286c32da3e470e1dd957fe5fe31bf4b329675
 "$tools_dir/grype" "sbom:$tools_dir/sbom.syft.json" -o json > "$release_dir/vulnerabilities.json"
 jq -e '.matches | type == "array"' \
   "$release_dir/vulnerabilities.json" >/dev/null
-high_or_critical=$(jq '[.matches[] | select(.vulnerability.severity | ascii_downcase == "high" or . == "critical")] | length' \
+high_or_critical=$(jq '[.matches[] | select(.vulnerability.severity | ascii_downcase | . == "high" or . == "critical")] | length' \
   "$release_dir/vulnerabilities.json")
 printf 'SPDX packages: %s\nHigh or critical vulnerability matches: %s\n' \
   "$(jq '.packages | length' "$release_dir/sbom.spdx.json")" "$high_or_critical"
