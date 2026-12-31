@@ -1,0 +1,48 @@
+image:
+  repository: registry.example.com/dxscale/engine
+  digest: "" # Supply the reviewed engine sha256 digest.
+
+migration:
+  revision: "023faa0f1acb"
+
+database:
+  migration:
+    secretRef: {name: dxscale-database-migration, key: url}
+  api:
+    secretRef: {name: dxscale-database-runtime, key: url}
+  dispatcher:
+    secretRef: {name: dxscale-database-runtime, key: url}
+  worker:
+    secretRef: {name: dxscale-database-runtime, key: url}
+
+temporal:
+  address: temporal.example.internal:7233
+  namespace: dxscale
+  taskQueue: dxscale-runs-v1
+
+artifactStore:
+  endpointUrl: https://s3.example.internal
+  publicEndpointUrl: https://artifacts.example.com
+  region: us-east-1
+  bucket: dxscale-artifacts
+  credentials:
+    name: dxscale-artifacts
+    accessKeyIdKey: access-key-id
+    secretAccessKeyKey: secret-access-key
+
+execution:
+  sampleImage: "" # Supply the provider-free launcher-compatible image as repository@sha256:...
+
+worker:
+  namespace: dxscale-sandbox
+  state:
+    # Set existingClaim for a separately provisioned claim, or choose a StorageClass.
+    existingClaim: ""
+
+ingress:
+  enabled: true
+  className: ingress-controller
+  host: dxscale.example.com
+  tlsSecretName: dxscale-ingress-tls
+  # Configure HTTPS redirects or HTTP listener policy on your chosen controller.
+  annotations: {}

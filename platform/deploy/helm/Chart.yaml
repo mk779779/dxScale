@@ -1,0 +1,6 @@
+apiVersion: v2
+name: dxscale
+description: Self-hosted dxScale engine with a namespace-scoped Kubernetes worker
+type: application
+version: 0.1.0
+kubeVersion: ">=1.31.0-0"

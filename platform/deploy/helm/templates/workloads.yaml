@@ -1,0 +1,107 @@
+{{- range $role := list "api" "dispatcher" "worker" }}
+{{- $scope := dict "root" $ "role" $role }}
+{{- $name := include "dxscale.name" $scope }}
+{{- $component := index $.Values $role }}
+{{- $worker := eq $role "worker" }}
+{{- $api := eq $role "api" }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "dxscale.labels" $scope | nindent 4 }}
+spec:
+  replicas: {{ if $worker }}1{{ else }}{{ $component.replicas }}{{ end }}
+  revisionHistoryLimit: 3
+  progressDeadlineSeconds: 480
+  strategy:
+    type: {{ if $worker }}Recreate{{ else }}RollingUpdate{{ end }}
+  selector:
+    matchLabels:
+      {{- include "dxscale.labels" $scope | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "dxscale.labels" $scope | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: {{ $worker }}
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ if $worker }}75{{ else }}45{{ end }}
+      securityContext:
+        {{- include "dxscale.podSecurity" $ | nindent 8 }}
+      {{- with $.Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 32Mi
+        {{- if $worker }}
+        - name: execution-state
+          persistentVolumeClaim:
+            claimName: {{ default (include "dxscale.name" (dict "root" $ "role" "worker-state")) $component.state.existingClaim }}
+        {{- end }}
+      containers:
+        - name: {{ $role }}
+          {{- include "dxscale.image" $ | nindent 10 }}
+          {{- if $api }}
+          command: [uvicorn, "dxscale.api.main:app", --host, "0.0.0.0", --port, "8000", --timeout-graceful-shutdown, "30"]
+          ports:
+            - {name: http, containerPort: 8000}
+          startupProbe:
+            httpGet: {path: /livez, port: http}
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: {path: /livez, port: http}
+            timeoutSeconds: 2
+          {{- else if $worker }}
+          command: [dxscale-worker]
+          {{- else }}
+          command: [python, -m, dxscale.services.outbox]
+          {{- end }}
+          readinessProbe:
+            exec:
+              command:
+                - python
+                - "-c"
+                - |
+                  {{- $.Files.Get "files/ready.py" | nindent 18 }}
+                - {{ $role }}
+            timeoutSeconds: 6
+            periodSeconds: 15
+          env:
+            {{- include "dxscale.databaseEnv" (index $.Values.database $role).secretRef | nindent 12 }}
+            {{- include "dxscale.temporalEnv" $.Values.temporal | nindent 12 }}
+            {{- include "dxscale.schemaEnv" $ | nindent 12 }}
+            {{- if or $api $worker }}
+            {{- include "dxscale.artifactEnv" $.Values.artifactStore | nindent 12 }}
+            - name: DXSCALE_APPROVED_AGENT_IMAGES
+              value: {{ list $.Values.execution.sampleImage | toJson | quote }}
+            - name: DXSCALE_CONSOLE_SAMPLE_IMAGE
+              value: {{ $.Values.execution.sampleImage | quote }}
+            {{- end }}
+            {{- if $worker }}
+            - name: DXSCALE_EXECUTION_BACKEND
+              value: kubernetes
+            - name: DXSCALE_KUBERNETES_NAMESPACE
+              value: {{ $component.namespace | quote }}
+            - name: DXSCALE_WORKER_CONCURRENCY
+              value: {{ $component.concurrency | quote }}
+            - name: DXSCALE_EXECUTION_STATE_ROOT
+              value: /var/lib/dxscale/execution
+            {{- end }}
+          resources:
+            {{- toYaml $component.resources | nindent 12 }}
+          securityContext:
+            {{- include "dxscale.containerSecurity" $ | nindent 12 }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            {{- if $worker }}
+            - {name: execution-state, mountPath: /var/lib/dxscale/execution}
+            {{- end }}
+{{- end }}

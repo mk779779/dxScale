@@ -36,12 +36,14 @@
 !src/dxscale/api/operations.py
 !src/dxscale/api/schemas.py
 !src/dxscale/cli/__init__.py
+!src/dxscale/cli/agent_check.py
 !src/dxscale/cli/client.py
 !src/dxscale/cli/main.py
 !src/dxscale/cli/manifest.py
 !src/dxscale/contracts/__init__.py
 !src/dxscale/contracts/capabilities.py
 !src/dxscale/contracts/execution.py
+!src/dxscale/contracts/source_build.py
 !src/dxscale/db/__init__.py
 !src/dxscale/db/models.py
 !src/dxscale/db/session.py
@@ -49,7 +51,10 @@
 !src/dxscale/execution/__init__.py
 !src/dxscale/execution/artifacts.py
 !src/dxscale/execution/docker.py
+!src/dxscale/execution/kubernetes.py
+!src/dxscale/execution/kubernetes_sample.py
 !src/dxscale/execution/redaction.py
+!src/dxscale/execution/state.py
 !src/dxscale/services/__init__.py
 !src/dxscale/services/api_keys.py
 !src/dxscale/services/auth.py

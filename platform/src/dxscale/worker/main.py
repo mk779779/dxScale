@@ -1,12 +1,14 @@
-"""Temporal worker; deploy on the Docker/workspace host (trusted agents only)."""
+"""Temporal worker for the configured trusted execution backend."""
 
 import asyncio
 import json
 import os
 import signal
+import ssl
 from datetime import timedelta
 from pathlib import Path
 
+import httpx
 from temporalio.client import Client
 from temporalio.contrib.pydantic import pydantic_data_converter
 from temporalio.worker import Worker
@@ -17,6 +19,8 @@ from dxscale.agent_runtime.provider import (
     provider_environment,
 )
 from dxscale.execution.docker import DockerConnector
+from dxscale.execution.kubernetes import InClusterAPI, KubernetesConnector
+from dxscale.settings import get_settings
 from dxscale.worker.activities import ExecutionActivities
 from dxscale.worker.credentials import request_credentials
 from dxscale.worker.workflow import RunWorkflow
@@ -69,22 +73,11 @@ async def credentials(tenant_id: str) -> dict[str, str]:
     return {"ANTHROPIC_API_KEY": key} if key else {}
 
 
-async def run() -> None:
+async def run_worker(connector: DockerConnector | KubernetesConnector) -> None:
     client = await Client.connect(
         os.environ.get("DXSCALE_TEMPORAL_ADDRESS", "localhost:7233"),
         namespace=os.environ.get("DXSCALE_TEMPORAL_NAMESPACE", "default"),
         data_converter=pydantic_data_converter,
-    )
-    connector = DockerConnector(
-        Path(os.environ.get("DXSCALE_WORKSPACE_ROOT", "/var/lib/dxscale/workspaces")),
-        Path(
-            os.environ.get(
-                "DXSCALE_EXECUTION_STATE_ROOT",
-                os.environ.get("DXSCALE_WORKSPACE_ROOT", "/var/lib/dxscale/workspaces")
-                + "/.execution",
-            )
-        ),
-        network=os.environ.get("DXSCALE_AGENT_NETWORK", "dxscale-agent"),
     )
     activities = ExecutionActivities(
         connector, credentials, request_credentials=request_credentials
@@ -102,6 +95,44 @@ async def run() -> None:
         graceful_shutdown_timeout=timedelta(seconds=45),
     ):
         await stopping.wait()
+
+
+async def run() -> None:
+    backend = os.environ.get("DXSCALE_EXECUTION_BACKEND", "docker")
+    workspace = Path(os.environ.get("DXSCALE_WORKSPACE_ROOT", "/var/lib/dxscale/workspaces"))
+    if backend == "docker":
+        state = Path(os.environ.get("DXSCALE_EXECUTION_STATE_ROOT", workspace / ".execution"))
+        await run_worker(
+            DockerConnector(
+                workspace, state, network=os.environ.get("DXSCALE_AGENT_NETWORK", "dxscale-agent")
+            )
+        )
+        return
+    if backend != "kubernetes":
+        raise ValueError("unknown_execution_backend")
+
+    settings = get_settings()
+    sample = settings.console_sample_image
+    if not sample or sample not in settings.approved_agent_images:
+        raise ValueError("kubernetes_approved_sample_image_required")
+    account = Path("/var/run/secrets/kubernetes.io/serviceaccount")
+    namespace = os.environ["DXSCALE_KUBERNETES_NAMESPACE"]
+    if namespace == account.joinpath("namespace").read_text().strip():
+        raise ValueError("kubernetes_separate_sandbox_namespace_required")
+    tls = ssl.create_default_context(cafile=str(account / "ca.crt"))
+    address = httpx.URL("https://localhost").copy_with(
+        host=os.environ["KUBERNETES_SERVICE_HOST"],
+        port=int(os.environ["KUBERNETES_SERVICE_PORT"]),
+    )
+    async with httpx.AsyncClient(base_url=address, verify=tls, timeout=5, trust_env=False) as http:
+        await run_worker(
+            KubernetesConnector(
+                Path(os.environ["DXSCALE_EXECUTION_STATE_ROOT"]),
+                namespace,
+                sample,
+                InClusterAPI(http, account / "token"),
+            )
+        )
 
 
 def main() -> None:

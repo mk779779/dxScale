@@ -31,6 +31,22 @@ jobs:
         working-directory: platform
         run: uv run --locked pytest -q
 
+      - name: Install pinned Helm for chart validation
+        env:
+          HELM_VERSION: v3.22.2
+          HELM_SHA256: ceb5ab7ba9f8e973a79c23fe68b5932dbf4f943cb2de0679aaf54e68794a9ffd
+        run: |
+          archive="$RUNNER_TEMP/helm-linux-amd64.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 --max-time 60 \
+            "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" --output "$archive"
+          printf '%s  %s\n' "$HELM_SHA256" "$archive" | sha256sum --check
+          mkdir "$RUNNER_TEMP/dxscale-helm"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/dxscale-helm" linux-amd64/helm
+          printf '%s\n' "$RUNNER_TEMP/dxscale-helm/linux-amd64" >> "$GITHUB_PATH"
+
+      - name: Validate Helm rendering and configuration
+        run: uv run --project platform --locked python -m unittest discover -s platform/deploy/helm/tests
+
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:

@@ -39,6 +39,25 @@ def test_staged_context_modes_with_private_umask(monkeypatch, tmp_path, name, fi
     for file in files:
         assert stat.S_IMODE((destination / file).stat().st_mode) == 0o644, file
 
+    # The staging manifest and Docker's deny-by-default context must agree.
+    # Docker reads .dockerignore even when the build excludes it from COPY.
+    default_rule, *exceptions = (destination / ".dockerignore").read_text().splitlines()
+    assert default_rule in {"*", "**"}
+    assert all(pattern.startswith("!") for pattern in exceptions)
+    docker_files = {pattern[1:] for pattern in exceptions} - {".dockerignore"}
+    staged_files = {
+        path.relative_to(destination).as_posix()
+        for path in destination.rglob("*")
+        if path.is_file()
+    } - {".dockerignore"}
+    # The headless release builder stages its notices after the local context.
+    release_only = (
+        {"release-licenses/LICENSE", "release-licenses/THIRD_PARTY_NOTICES.md"}
+        if name == "platform"
+        else set()
+    )
+    assert docker_files == staged_files | release_only
+
 
 @pytest.fixture
 def run_installer(monkeypatch, tmp_path):

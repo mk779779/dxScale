@@ -1,0 +1,71 @@
+image:
+  repository: ""
+  digest: ""
+  pullPolicy: IfNotPresent
+  pullSecrets: []
+
+migration:
+  revision: "023faa0f1acb"
+  activeDeadlineSeconds: 180
+  resources:
+    requests: {cpu: 100m, memory: 128Mi, ephemeral-storage: 32Mi}
+    limits: {cpu: 500m, memory: 384Mi, ephemeral-storage: 128Mi}
+
+database:
+  migration:
+    secretRef: {name: "", key: url}
+  api:
+    secretRef: {name: "", key: url}
+  dispatcher:
+    secretRef: {name: "", key: url}
+  worker:
+    secretRef: {name: "", key: url}
+
+temporal:
+  address: ""
+  namespace: default
+  taskQueue: dxscale-runs-v1
+
+artifactStore:
+  endpointUrl: ""
+  publicEndpointUrl: ""
+  region: us-east-1
+  bucket: ""
+  credentials:
+    name: ""
+    accessKeyIdKey: access-key-id
+    secretAccessKeyKey: secret-access-key
+
+execution:
+  sampleImage: ""
+
+api:
+  replicas: 1
+  resources:
+    requests: {cpu: 100m, memory: 128Mi, ephemeral-storage: 32Mi}
+    limits: {cpu: 1000m, memory: 512Mi, ephemeral-storage: 128Mi}
+
+dispatcher:
+  replicas: 1
+  resources:
+    requests: {cpu: 100m, memory: 128Mi, ephemeral-storage: 32Mi}
+    limits: {cpu: 500m, memory: 384Mi, ephemeral-storage: 128Mi}
+
+worker:
+  namespace: ""
+  concurrency: 1
+  state:
+    existingClaim: ""
+    # null uses the cluster's default storage class. "" requests no storage class.
+    storageClassName: null
+    size: 1Gi
+  resources:
+    requests: {cpu: 100m, memory: 256Mi, ephemeral-storage: 64Mi}
+    limits: {cpu: 1000m, memory: 768Mi, ephemeral-storage: 256Mi}
+
+ingress:
+  enabled: false
+  className: ""
+  host: ""
+  tlsSecretName: ""
+  annotations: {}

@@ -1,0 +1,65 @@
+{{- $scope := dict "root" . "role" "worker" -}}
+{{- $name := include "dxscale.name" $scope -}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Values.worker.namespace }}
+  labels:
+    {{- include "dxscale.labels" $scope | nindent 4 }}
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Values.worker.namespace }}
+  labels:
+    {{- include "dxscale.labels" $scope | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "dxscale.name" (dict "root" . "role" "sandbox") }}
+  namespace: {{ .Values.worker.namespace }}
+  labels:
+    {{- include "dxscale.labels" $scope | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress: []
+{{- if not .Values.worker.state.existingClaim }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "dxscale.name" (dict "root" . "role" "worker-state") }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "dxscale.labels" $scope | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- if ne .Values.worker.state.storageClassName nil }}
+  storageClassName: {{ .Values.worker.state.storageClassName | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.worker.state.size | quote }}
+{{- end }}

@@ -1,4 +1,4 @@
-"""All private metadata, Docker and event I/O lives in Activities."""
+"""All private metadata, execution and event I/O lives in Activities."""
 
 from __future__ import annotations
 
@@ -12,14 +12,16 @@ from temporalio import activity
 
 from dxscale.contracts.execution import ExecutionRequest, ExecutionResult, RunReference
 from dxscale.execution.artifacts import S3ReportStore
-from dxscale.execution.docker import DockerConnector, RecoveryRequired, identity
+from dxscale.execution.docker import DockerConnector
+from dxscale.execution.kubernetes import KubernetesConnector
 from dxscale.execution.redaction import redact_projection, workload_secrets
+from dxscale.execution.state import RecoveryRequired, identity
 
 
 class ExecutionActivities:
     def __init__(
         self,
-        connector: DockerConnector,
+        connector: DockerConnector | KubernetesConnector,
         credentials: Callable[[str], Awaitable[dict[str, str]]],
         service=None,
         report_store=None,
@@ -177,6 +179,7 @@ class ExecutionActivities:
                             reference.tenant_id, reference.run_id, **artifact, attempt_token=token
                         )
                     await self._finish(reference, result, token, cost_known=cost_known)
+                    await self.connector.finalize(request)
                     return
                 await asyncio.sleep(1)
         except RecoveryRequired:

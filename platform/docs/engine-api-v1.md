@@ -47,6 +47,18 @@ The deployed agent uses the name `langgraph-sample`. If that name belongs to an 
 
 Use the returned `agent_version_id` with the catalog item's `example_task` and `limits` in the ordinary run submission flow. The example task is the JSON text `{"a":2,"b":40}`.
 
+A Kubernetes worker supports this sample using the same endpoints. Configure its
+`DXSCALE_CONSOLE_SAMPLE_IMAGE` and `DXSCALE_APPROVED_AGENT_IMAGES` with the same
+digest as the API. It accepts the published sample entrypoint and the two-integer
+task only. Supply synthetic values because the sample input is present in the
+Kubernetes Job spec until cleanup. The restricted sandbox runs on Kubernetes
+1.31 or later with enforced deny-all ingress and egress, and its Jobs have no
+workload credential grants or Kubernetes service account token. Keep workload
+identity injection disabled in the sandbox namespace. The worker reads the typed
+sample event and result from a termination message limited to 4 KiB. The engine
+stores run history and the downloadable report on the configured persistence
+services, independent of the Job's lifetime.
+
 ## Read saved activity
 
 | Method and path | Result |
