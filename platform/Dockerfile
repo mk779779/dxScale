@@ -13,12 +13,17 @@ FROM python:3.12-slim-bookworm@sha256:935c3c5b12357a7e10caa9c1e6ca5692344d97cf22
 FROM python_base AS dependencies
 COPY --from=uv /uv /usr/local/bin/uv
 WORKDIR /app
-ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
+ENV UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 COPY pyproject.toml uv.lock ./
+# Installing only locked wheels also keeps timestamp-bearing bytecode out of the image.
 RUN uv sync --frozen --no-dev --no-install-project --no-build
 
 FROM python_base AS headless
-RUN groupadd --gid 10001 dxscale && useradd --uid 10001 --gid dxscale --create-home dxscale \
+# Fix the shadow date that useradd would otherwise derive from the build clock.
+RUN groupadd --gid 10001 dxscale \
+    && useradd --uid 10001 --gid dxscale --create-home --no-log-init dxscale \
+    && chage --lastday 1 dxscale \
+    && rm -f /etc/passwd- /etc/shadow- /etc/group- /etc/gshadow- /etc/subuid- /etc/subgid- \
     && printf '%s\n' '#!/bin/sh' 'exec python -m dxscale.cli.main "$@"' > /usr/local/bin/dxscale \
     && printf '%s\n' '#!/bin/sh' 'exec python -m dxscale.worker.main "$@"' > /usr/local/bin/dxscale-worker \
     && chmod 755 /usr/local/bin/dxscale /usr/local/bin/dxscale-worker
