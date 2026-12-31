@@ -61,7 +61,7 @@ def component(spec, schema):
 @pytest.mark.parametrize(("path", "required", "optional"), [
     ("/v1/agents", {"name"}, set()),
     ("/v1/agents/{agent_id}/versions", {"image", "entrypoint"}, {
-        "allowed_tools", "manifest", "limits",
+        "allowed_tools", "manifest", "limits", "source_build",
     }),
     ("/v1/sessions", set(), set()),
     ("/v1/sessions/{session_id}/runs", {"agent_version_id", "task"}, {"limits"}),
@@ -72,6 +72,14 @@ def test_existing_create_requests_need_no_new_input(spec, path, required, option
     schema = component(spec, body["content"]["application/json"]["schema"])
     assert set(schema.get("required", [])) == required
     assert required | optional <= schema["properties"].keys()
+
+
+def test_source_publication_documents_typed_identity_and_retry_conflict(spec):
+    path = spec["paths"]["/v1/agents/{agent_id}/versions"]
+    assert "409" in path["post"]["responses"]
+    source_build = spec["components"]["schemas"]["SourceBuildIdentity"]
+    assert set(source_build["required"]) == {"repository_id", "commit_sha", "build_id", "image_digest"}
+    assert source_build["additionalProperties"] is False
 
 
 def test_run_admission_documents_retry_and_workspace_errors(spec):

@@ -14,10 +14,14 @@ import pytest
 IMAGE = "127.0.0.1:55000/dxscale/langgraph@sha256:" + "a" * 64
 OTHER = "127.0.0.1:55000/dxscale/other@sha256:" + "b" * 64
 SAMPLE_ENV = "DXSCALE_CONSOLE_SAMPLE_IMAGE"
+SOURCE_BUILDS_ENV = "DXSCALE_APPROVED_SOURCE_BUILDS"
 
 
 @pytest.mark.parametrize(("name", "files"), [
-    ("platform", ("src/dxscale/db/session.py", "migrations/env.py", "console/src/main.tsx")),
+    ("platform", (
+        "src/dxscale/db/session.py", "src/dxscale/contracts/source_provenance.py",
+        "migrations/env.py", "console/src/main.tsx",
+    )),
     ("langgraph", ("agent.py", "requirements.txt")),
 ])
 def test_staged_context_modes_with_private_umask(monkeypatch, tmp_path, name, files):
@@ -70,6 +74,7 @@ def run_installer(monkeypatch, tmp_path):
         calls.append((
             env[SAMPLE_ENV], env["DXSCALE_PLATFORM_TARGET"],
             json.loads(env["DXSCALE_APPROVED_AGENT_IMAGES"]),
+            json.loads(env[SOURCE_BUILDS_ENV]),
         ))
 
     monkeypatch.setattr(install, "subprocess", SimpleNamespace(
@@ -84,6 +89,7 @@ def run_installer(monkeypatch, tmp_path):
     monkeypatch.setattr(install, "wait_for_sample_registry", lambda: None)
     monkeypatch.setenv(SAMPLE_ENV, OTHER)
     monkeypatch.setenv("DXSCALE_APPROVED_AGENT_IMAGES", json.dumps([IMAGE]))
+    monkeypatch.delenv(SOURCE_BUILDS_ENV, raising=False)
 
     def run(*arguments):
         state = tmp_path / "state"
@@ -136,4 +142,37 @@ def test_sample_image_selection_is_explicit_per_startup(run_installer):
         calls = run_installer(*flags)
         assert calls
         for call in calls:
-            assert call == (expected, target, approved_images)
+            assert call == (expected, target, approved_images, [])
+
+
+def test_source_build_bindings_are_supplied_on_each_startup(run_installer, monkeypatch):
+    bindings = [{
+        "workspace_id": "workspace-fixture",
+        "image": IMAGE,
+        "source_build": {
+            "repository_id": "repo-fixture",
+            "commit_sha": "ab" * 20,
+            "build_id": "build-fixture",
+            "image_digest": "sha256:" + "a" * 64,
+        },
+    }]
+    monkeypatch.setenv(SOURCE_BUILDS_ENV, json.dumps(bindings, indent=2))
+    approvals = ("up", "--trusted-worker", "--approved-image", IMAGE)
+    for flags, images, expected in ((approvals, [IMAGE], bindings), (("down",), [], [])):
+        calls = run_installer(*flags)
+        assert calls
+        assert all(call == ("", "with_console", images, expected) for call in calls)
+
+    monkeypatch.delenv(SOURCE_BUILDS_ENV)
+    calls = run_installer(*approvals)
+    assert calls
+    assert all(call == ("", "with_console", [IMAGE], []) for call in calls)
+
+
+@pytest.mark.parametrize("raw", ["{", "{}"])
+def test_source_build_bindings_require_a_json_array(run_installer, monkeypatch, capsys, raw):
+    monkeypatch.setenv(SOURCE_BUILDS_ENV, raw)
+    with pytest.raises(SystemExit) as exit_info:
+        run_installer("up")
+    assert exit_info.value.code == 1
+    assert f"{SOURCE_BUILDS_ENV} must be a JSON array" in capsys.readouterr().err

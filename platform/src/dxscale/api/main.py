@@ -87,12 +87,14 @@ async def create_agent(body: AgentCreate, principal: Annotated[auth.Principal, D
 
 @app.post("/v1/agents/{agent_id}/versions", status_code=201, responses={
     201: {"model": VersionCreated},
-    **bearer_errors(404, 422),
+    **bearer_errors(404, 409, 422),
 })
 async def publish_version(agent_id: str, body: VersionCreate, principal: Annotated[auth.Principal, Depends(deploy)]):
     """Publish an immutable operator-approved image version. Requires deployer or admin."""
-    payload = body.model_dump(exclude={"limits"})
+    payload = body.model_dump(exclude={"limits", "source_build"})
     payload["manifest"] = {**payload["manifest"], "limits": body.limits.model_dump()}
+    if body.source_build is not None:
+        payload["source_build"] = body.source_build
     return await registry.publish_version(principal.tenant_id, agent_id, **payload)
 
 

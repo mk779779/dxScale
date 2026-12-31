@@ -46,6 +46,7 @@
       "src/dxscale/contracts/capabilities.py",
       "src/dxscale/contracts/execution.py",
       "src/dxscale/contracts/source_build.py",
+      "src/dxscale/contracts/source_provenance.py",
       "src/dxscale/db/__init__.py",
       "src/dxscale/db/models.py",
       "src/dxscale/db/session.py",
