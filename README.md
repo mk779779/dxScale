@@ -12,7 +12,7 @@ dxScale is a self-hostable platform for building and running AI agents. The goal
 
 The Docker instructions below describe the current preview. Follow the [public roadmap](https://github.com/mk779779/dxScale/issues/1) for supported-install and release progress.
 
-This repository contains the engine, API, CLI, and self-hosted operator console. The dxScale project source has no separate project license yet. See the [license decision](https://github.com/mk779779/dxScale/issues/3) and [third-party notices](THIRD_PARTY_NOTICES.md).
+This repository contains the engine, API, CLI, and self-hosted operator console. First-party dxScale source in this repository is licensed under the [Apache License, Version 2.0](LICENSE). Third-party material is available under its own terms. See the [third-party notices](THIRD_PARTY_NOTICES.md) and [contribution terms](CONTRIBUTING.md).
 
 ## Local Docker installation
 
