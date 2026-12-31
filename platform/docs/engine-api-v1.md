@@ -43,9 +43,18 @@ Set `DXSCALE_APPROVED_SOURCE_BUILDS` on the API to a JSON array of operator-revi
 | `build_id` | Opaque build identifier, unique within the workspace. Uses the same syntax as `repository_id`. |
 | `image_digest` | `sha256:` followed by 64 lowercase hexadecimal characters, matching the digest in `image`. |
 
+Docker Compose defaults the array to `[]` and passes it to the API service. For an installation staged from a revision with source-build admission, supply the array in the environment of each `tools/install.py up` invocation alongside the existing image approval flags.
+
+```sh
+DXSCALE_APPROVED_SOURCE_BUILDS="$(cat "$bindings_file")" \
+  python3 tools/install.py up --trusted-worker --approved-image "$image"
+```
+
+Set `bindings_file` to the reviewed JSON file and `image` to the exact full approved OCI reference. Supply one `--approved-image` per allowed reference. A container restart retains its configured bindings. A later `up` with the setting unset, empty, or `[]` clears source-build approval. The installer reads the command environment for this setting and runs Compose with its default environment file disabled.
+
 Send the same `source_build` object and `image` when publishing. The bearer credential supplies the workspace, and all three values must match one binding. The image also needs to be in `DXSCALE_APPROVED_AGENT_IMAGES`. The operator binding is the evidence that the image came from the reviewed build. The API accepts an already-built image. Source checkout, build, scan and promotion happen outside this route.
 
-Keep the original payload and agent ID across retries. While approval remains active, identical requests for one build ID in the same workspace and agent return the same version with 201. Reusing that build ID for a different version payload returns 409 `source_build_conflict`. The engine exposes admitted provenance as the top-level `source_build` field on the saved version. Manifests accompanying a source build must leave `dxscale:source-build` for engine storage.
+Keep the original payload and agent ID across retries. While approval remains active, identical requests for one build ID in the same workspace and agent return the same version with 201. Reusing that build ID for a different version payload that passes validation, image approval and tool policy returns 409 `source_build_conflict`. Invalid provenance or an unapproved image can return 422 before the conflict check. The engine exposes admitted provenance as the top-level `source_build` field on the saved version. Manifests accompanying a source build must leave `dxscale:source-build` for engine storage.
 
 ## Deploy the configured sample
 

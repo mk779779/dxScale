@@ -1,12 +1,9 @@
 """Install and operate dxScale from a reviewed Git commit on a dedicated Linux Docker host."""
 
 import argparse
-from contextlib import contextmanager
 import fcntl
-from html.parser import HTMLParser
 import json
 import os
-from pathlib import Path
 import re
 import secrets
 import shutil
@@ -15,6 +12,9 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
+from html.parser import HTMLParser
+from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import uuid4
@@ -26,6 +26,7 @@ API_URL = "http://127.0.0.1:58000"
 SAMPLE_REGISTRY_URL = "http://127.0.0.1:55000/v2/"
 PASSWORDS = ("POSTGRES_PASSWORD", "TEMPORAL_POSTGRES_PASSWORD", "MINIO_ROOT_PASSWORD")
 IMMUTABLE_IMAGE = re.compile(r"[a-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}")
+SOURCE_BUILDS_ENV = "DXSCALE_APPROVED_SOURCE_BUILDS"
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -150,6 +151,7 @@ class Installation:
         self.bundle = path / f"source-{self.revision}"
         self.target = "with_console"
         self.images = []
+        self.source_builds = []
         self.sample_image = ""
 
     def compose(self, *args, data=None):
@@ -170,11 +172,18 @@ class Installation:
                 "DXSCALE_WORKSPACE_ROOT": str(self.path / "workspaces"),
                 "DXSCALE_EXECUTION_STATE_ROOT": str(self.path / "execution"),
                 "DXSCALE_APPROVED_AGENT_IMAGES": json.dumps(self.images),
+                SOURCE_BUILDS_ENV: json.dumps(self.source_builds),
                 "DXSCALE_CONSOLE_SAMPLE_IMAGE": self.sample_image,
             },
         )
 
     def up(self, args):
+        try:
+            self.source_builds = json.loads(os.environ.get(SOURCE_BUILDS_ENV) or "[]")
+        except json.JSONDecodeError:
+            raise InstallError(f"{SOURCE_BUILDS_ENV} must be a JSON array.") from None
+        if not isinstance(self.source_builds, list):
+            raise InstallError(f"{SOURCE_BUILDS_ENV} must be a JSON array.")
         check_docker()
         self.target = "headless" if args.headless else "with_console"
         self.images = args.approved_image
