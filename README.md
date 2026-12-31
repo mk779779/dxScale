@@ -7,7 +7,7 @@ dxScale is a self-hostable platform for building and running AI agents. The goal
 | Capability | Scope |
 | --- | --- |
 | Local install | Ship a reproducible Docker Compose install with an operator console and a headless option. The first qualification deploys a sample agent, runs it, and reopens the saved result after restart. See [standalone install](https://github.com/mk779779/dxScale/issues/6) and [clean-install qualification](https://github.com/mk779779/dxScale/issues/8). |
-| Cloud deployment | Package the platform for Kubernetes and qualify install, upgrade, and recovery on a reference cloud first. Additional environments earn support through the same tests. |
+| Kubernetes | Install with Helm and operator-managed PostgreSQL, Temporal, and S3-compatible storage. See the [Kubernetes install guide](docs/kubernetes-install.md) and [qualification status](https://github.com/mk779779/dxScale/issues/14). |
 | Agent development | Give developers a starter project and a documented runtime contract so they can author, validate, package, deploy, and run their own agents against their dxScale installation. |
 
 The Docker instructions below describe the current preview. Follow the [public roadmap](https://github.com/mk779779/dxScale/issues/1) for supported-install and release progress.
