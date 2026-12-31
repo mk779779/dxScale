@@ -43,4 +43,12 @@ gh api "$repo_url/actions/runs/$QUALIFICATION_RUN" | jq -e --arg source "$SOURCE
 auth_dir=$(mktemp -d)
 trap 'rm -rf "$auth_dir"' EXIT
 printf '{"auths":{}}\n' > "$auth_dir/auth.json"
+if gh api --include "$repo_url/releases/tags/v$VERSION" > "$auth_dir/release-response"; then
+  echo "Release v$VERSION is already published." >&2
+  exit 1
+fi
+if ! grep -Eq '^HTTP/[^ ]+ 404([[:space:]]|$)' "$auth_dir/release-response"; then
+  echo 'Could not establish that the release version is unused.' >&2
+  exit 1
+fi
 skopeo list-tags --authfile "$auth_dir/auth.json" "docker://$IMAGE" >/dev/null

@@ -103,6 +103,8 @@ jobs:
           python3 tools/release_engine.py build --version="$VERSION" --platform linux/amd64 --output "$RELEASE_DIR"
           python3 tools/release_engine.py verify "$RELEASE_DIR" --digest "$IMAGE_DIGEST"
           jq -e --arg version "$VERSION" '.version == $version' "$RELEASE_DIR/release.json" >/dev/null
+          jq -e --arg migration "$(jq -er '.candidate.migration_head' "$witness")" \
+            '.heads == [$migration]' "$RELEASE_DIR/migrations.json" >/dev/null
 
       - name: Scan before registry upload
         run: bash tools/release/inventory.sh "$RELEASE_DIR" enforce
@@ -158,11 +160,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # A published record owns the version. Reruns must leave it intact.
-          if gh release view "v$VERSION" --json tagName >/dev/null 2>&1; then
-            echo "Release v$VERSION already exists. Verify its recorded digest and evidence."
-            exit 1
-          fi
           # shellcheck disable=SC2016
           printf 'Engine for Linux amd64.\n\nOCI image: `%s@%s`\n\nSource: `%s`\n\nQualification: %s/actions/runs/%s\n' \
             "$IMAGE" "$IMAGE_DIGEST" "$SOURCE_SHA" "$GITHUB_SERVER_URL/$GH_REPO" "$QUALIFICATION_RUN" > "$RUNNER_TEMP/notes.md"
