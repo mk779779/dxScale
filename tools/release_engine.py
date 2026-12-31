@@ -196,15 +196,14 @@ def load_image(directory, image, tag):
     if not current:
         # Docker uses the config digest as its image ID. Preserve the original OCI
         # manifest in the release archive for registry publication.
-        daemon = os.environ.get("DOCKER_HOST") if not os.environ.get("DOCKER_CONTEXT") else None
-        if not daemon:
-            daemon = docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}",
-                            capture_output=True, text=True).stdout.strip()
-        subprocess.run(
-            ["skopeo", "copy", "--dest-daemon-host", daemon,
-             f"oci-archive:{directory / ARCHIVE}", f"docker-daemon:{tag}"],
-            check=True,
-        )
+        with TemporaryDirectory(prefix="dxscale-docker-import-") as work:
+            archive = Path(work) / "engine.docker.tar"
+            subprocess.run(
+                ["skopeo", "copy", f"oci-archive:{directory / ARCHIVE}",
+                 f"docker-archive:{archive}:{tag}"],
+                check=True,
+            )
+            docker("load", "--input", str(archive))
     if docker_image_id(tag) != image["config_digest"]:
         raise ValueError("The Docker image ID differs from the verified OCI config digest.")
 
