@@ -42,6 +42,8 @@ sha256sum --check --strict SHA256SUMS
 rpmkeys --define '_pkgverify_level all' --checksig ./*.rpm
 rpm --define '_pkgverify_level all' -U ./*.rpm
 rpm --verifydb
+# ldconfig embeds build-host device, inode and ctime data in this auxiliary cache.
+rm -f /var/cache/ldconfig/aux-cache
 PATCH_RUNTIME
 
 # Copy the patched root filesystem so the exported image contains only current RPM files.
