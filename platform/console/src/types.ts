@@ -1,4 +1,15 @@
+import type { Limits } from "./forms";
+
 export type Page<T> = { items: T[]; next_cursor: string | null };
+export type ApprovedSample = {
+  id: string;
+  name: string;
+  description: string;
+  example_task: string;
+  limits: Limits;
+  agent_id: string | null;
+  agent_version_id: string | null;
+};
 export type Agent = { id: string; name: string; version_count: number };
 export type Version = {
   id: string;

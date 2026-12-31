@@ -336,10 +336,12 @@ it("opens the approved local admin workspace without a key form, including remou
         JSON.stringify(
           path === "/v1/console/session"
             ? { mode: "local_admin" }
-            : {
-                ...overview,
-                tenant: { ...overview.tenant, roles: ["admin"] },
-              },
+            : path === "/v1/console/samples"
+              ? { items: [] }
+              : {
+                  ...overview,
+                  tenant: { ...overview.tenant, roles: ["admin"] },
+                },
         ),
         { headers: { "content-type": "application/json" } },
       ),
@@ -357,9 +359,7 @@ it("opens the approved local admin workspace without a key form, including remou
     (screen.getByRole("button", { name: "Deploy agent" }) as HTMLButtonElement)
       .disabled,
   ).toBe(false);
-  expect(
-    screen.getByRole("button", { name: "Refresh workspace" }),
-  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /refresh|reload/i })).toBeNull();
   first.unmount();
   render(<App />);
   await screen.findByRole("heading", { name: "Overview" });

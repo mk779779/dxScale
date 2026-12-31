@@ -224,3 +224,24 @@ it("renews an expired admin session without exposing a bearer or changing a subm
     ),
   ).toBe(true);
 });
+
+it("returns a scoped mutation rejection without opening a new workspace session or replaying the write", async () => {
+  const path = "/v1/console/samples/langgraph/deploy";
+  const f = vi.fn().mockResolvedValue(
+    new Response('{"error":{"code":"console_session_expired"}}', {
+      status: 401,
+    }),
+  );
+  vi.stubGlobal("fetch", f);
+  await expect(
+    request(LOCAL_ADMIN, path, {
+      method: "POST",
+      headers: { "X-DxScale-Expected-Workspace": "original-workspace" },
+      body: "{}",
+    }),
+  ).rejects.toMatchObject({ status: 401, code: "console_session_expired" });
+  expect(f).toHaveBeenCalledExactlyOnceWith(
+    path,
+    expect.objectContaining({ credentials: "same-origin", method: "POST" }),
+  );
+});

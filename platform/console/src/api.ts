@@ -1,5 +1,6 @@
 // A mode identifier, never a credential. Authentication stays in an HttpOnly cookie.
 export const LOCAL_ADMIN = "local-admin-session";
+export const EXPECTED_WORKSPACE_HEADER = "X-DxScale-Expected-Workspace";
 let opening: Promise<void> | undefined;
 export function openLocalAdminSession(): Promise<void> {
   opening ??= fetch("/v1/console/session", {
@@ -34,9 +35,15 @@ async function authenticatedFetch(
     cache: "no-store",
   };
   let response = await fetch(apiPath(path), init);
-  if (response.status === 401 && key === LOCAL_ADMIN) {
+  if (response.status === 401 && key === LOCAL_ADMIN && !init.signal?.aborted) {
+    const method = init.method?.toUpperCase() ?? "GET";
+    const scopedWrite =
+      method !== "GET" &&
+      method !== "HEAD" &&
+      new Headers(init.headers).has(EXPECTED_WORKSPACE_HEADER);
+    if (scopedWrite) return response;
     await openLocalAdminSession();
-    response = await fetch(apiPath(path), init);
+    if (!init.signal?.aborted) response = await fetch(apiPath(path), init);
   }
   return response;
 }
@@ -44,13 +51,15 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     public code: string,
+    message?: string,
   ) {
     super(
-      status === 401
-        ? "Key rejected or expired. Disconnect and reconnect with a valid key."
-        : status === 403
-          ? "This key does not have permission for this action."
-          : `Request failed (${status} · ${code}).`,
+      message ??
+        (status === 401
+          ? "Key rejected or expired. Disconnect and reconnect with a valid key."
+          : status === 403
+            ? "This key does not have permission for this action."
+            : `Request failed (${status} · ${code}).`),
     );
   }
 }
@@ -95,6 +104,9 @@ export async function request<T>(
     throw new ApiError(
       response.status,
       String(body.error?.code || body.code || "request_failed"),
+      response.status === 401 && key === LOCAL_ADMIN
+        ? "The local workspace session expired."
+        : undefined,
     );
   }
   return response.json();
