@@ -1,5 +1,6 @@
 """Versioned internal execution boundary; never include credentials in workflow inputs."""
 
+import math
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
@@ -9,6 +10,10 @@ PublishedImage = Annotated[str, Field(
     min_length=72, max_length=512,
     pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._:/-]*@sha256:[a-f0-9]{64}$",
 )]
+
+MAX_RESULT_BYTES = 262144
+MAX_EVENT_STREAM_BYTES = 16 * 1024 * 1024
+MAX_EVENT_LINE_BYTES = 65536
 
 
 class Contract(BaseModel):
@@ -105,3 +110,19 @@ class ExecutionResult(Contract):
     cost_usd: float = Field(default=0, ge=0)
     # Large/private results remain outside Temporal history.
     result: dict[str, Any] = Field(default_factory=dict)
+
+
+def parse_execution_result(data: bytes) -> ExecutionResult:
+    result = ExecutionResult.model_validate_json(data)
+    if not math.isfinite(result.cost_usd):
+        raise ValueError("invalid_usage")
+    return result
+
+
+def parse_execution_event(line: bytes) -> ExecutionEvent:
+    if len(line) > MAX_EVENT_LINE_BYTES:
+        raise ValueError("event_too_large")
+    event = ExecutionEvent.model_validate_json(line)
+    if event.schema_version != 1:
+        raise ValueError("unsupported_event_schema")
+    return event
