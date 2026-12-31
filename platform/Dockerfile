@@ -38,6 +38,9 @@ USER 10001:10001
 EXPOSE 8000
 CMD ["uvicorn", "dxscale.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
+FROM headless AS headless_release
+COPY release-licenses/LICENSE release-licenses/THIRD_PARTY_NOTICES.md /usr/share/doc/dxscale/
+
 FROM headless AS with_console
 COPY --from=console_builder /console/dist /app/console/dist
 ENV DXSCALE_CONSOLE_DIR=/app/console/dist

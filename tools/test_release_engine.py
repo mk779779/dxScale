@@ -8,8 +8,15 @@ import tarfile
 from tempfile import TemporaryDirectory
 import unittest
 
-from release_engine import CONFIG, MANIFEST, METADATA, SOURCE_URL
-from release_engine import hash_file, inspect_archive, verify_release, write_json
+from release_engine import CONFIG, MANIFEST, METADATA, NOTICES, SOURCE_URL
+from release_engine import (
+    hash_file,
+    inspect_archive,
+    stage_release_context,
+    verify_release,
+    write_json,
+)
+from stage_context import git, head
 
 
 class ReleaseVerificationTest(unittest.TestCase):
@@ -96,6 +103,19 @@ class ReleaseVerificationTest(unittest.TestCase):
         write_json(self.directory / "migrations.json", {"heads": ["forged"]})
         with self.assertRaisesRegex(ValueError, "Metadata checksum differs"):
             verify_release(self.directory, digest)
+
+    def test_context_uses_committed_notice_bytes(self):
+        context = self.directory / "context"
+        revision = head()
+        epoch = 1704067200
+        digests = stage_release_context(context, revision, epoch)
+        self.assertEqual(set(digests), set(NOTICES))
+        for name in NOTICES:
+            path = context / "release-licenses" / name
+            content = git("show", f"{revision}:{name}")
+            self.assertEqual(path.read_bytes(), content)
+            self.assertEqual(digests[name], "sha256:" + sha256(content).hexdigest())
+            self.assertEqual(path.stat().st_mtime, epoch)
 
 
 if __name__ == "__main__":

@@ -22,10 +22,12 @@ BUILD_KIT = (
 )
 SOURCE_URL = "https://github.com/mk779779/dxScale"
 PLATFORM = "linux/amd64"
+TARGET = "headless_release"
 ARCHIVE = "engine.oci.tar"
 MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 CONFIG = "application/vnd.oci.image.config.v1+json"
 METADATA = ("openapi.json", "migrations.json", "manifest-v1.schema.json")
+NOTICES = ("LICENSE", "THIRD_PARTY_NOTICES.md")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 LOCAL_TAG = re.compile(r"[a-z0-9]+(?:[._-][a-z0-9]+)*:[\w][\w.-]{0,127}", re.ASCII)
@@ -98,7 +100,7 @@ def inspect_archive(path):
         "digest": image["digest"],
         "media_type": MANIFEST,
         "platform": platform,
-        "target": "headless",
+        "target": TARGET,
     }, config
 
 
@@ -139,6 +141,25 @@ def docker(*args, **options):
     return subprocess.run(["docker", *args], check=True, **options)
 
 
+def stage_release_context(context, revision, epoch):
+    stage("platform", context, revision=revision)
+    notices = context / "release-licenses"
+    notices.mkdir()
+    notices.chmod(0o755)
+    for name in NOTICES:
+        entry = git("ls-tree", revision, "--", name).decode().strip()
+        if not entry or entry.split()[0] != "100644":
+            raise ValueError(f"Release requires a regular committed {name} file.")
+        path = notices / name
+        with path.open("xb") as file:
+            file.write(git("cat-file", "blob", f"{revision}:{name}"))
+        path.chmod(0o644)
+    # Normalize checkout-independent timestamps for every Docker input.
+    for path in (*context.rglob("*"), context):
+        os.utime(path, (epoch, epoch))
+    return {name: hash_file(notices / name) for name in NOTICES}
+
+
 def run_clean_build(context, archive, version, revision, epoch):
     builder = f"dxscale-release-{uuid4().hex}"
     docker("buildx", "create", "--name", builder, "--driver", "docker-container",
@@ -146,7 +167,7 @@ def run_clean_build(context, archive, version, revision, epoch):
     try:
         docker(
             "buildx", "build", "--builder", builder, "--progress", "plain", "--pull", "--no-cache",
-            "--platform", PLATFORM, "--target", "headless", "--provenance=false", "--sbom=false",
+            "--platform", PLATFORM, "--target", TARGET, "--provenance=false", "--sbom=false",
             "--build-arg", f"SOURCE_DATE_EPOCH={epoch}",
             "--label", f"org.opencontainers.image.source={SOURCE_URL}",
             "--label", f"org.opencontainers.image.revision={revision}",
@@ -226,11 +247,7 @@ def build_release(destination, version):
         for number in (1, 2):
             context = work / f"context-{number}"
             archive = (draft if number == 1 else work) / ARCHIVE
-            stage("platform", context, revision=revision)
-            # Normalize checkout-independent timestamps, including files copied
-            # by the Dockerfile into the runtime filesystem.
-            for path in (*context.rglob("*"), context):
-                os.utime(path, (epoch, epoch))
+            notices = stage_release_context(context, revision, epoch)
             run_clean_build(context, archive, version, revision, epoch)
             image, config = inspect_archive(archive)
             validate_source(config, version, revision, epoch)
@@ -244,6 +261,8 @@ def build_release(destination, version):
             )
         extractor = git("show", f"{revision}:tools/release_engine_metadata.py")
         metadata = extract_image_metadata(draft, first, extractor)
+        if metadata["notices"] != notices:
+            raise ValueError("Image license and notices differ from the committed source files.")
         write_json(draft / "openapi.json", metadata["openapi"])
         write_json(draft / "migrations.json", metadata["migrations"])
         schema = git("show", f"{revision}:platform/schemas/manifest-v1.schema.json")

@@ -10,10 +10,13 @@ from alembic.script import ScriptDirectory
 from dxscale.api.main import app
 
 
-def file_metadata(path: Path) -> dict[str, str]:
+def hash_file(path: Path) -> str:
     with path.open("rb") as source:
-        digest = file_digest(source, "sha256").hexdigest()
-    return {"path": path.relative_to(Path.cwd()).as_posix(), "sha256": f"sha256:{digest}"}
+        return "sha256:" + file_digest(source, "sha256").hexdigest()
+
+
+def file_metadata(path: Path) -> dict[str, str]:
+    return {"path": path.relative_to(Path.cwd()).as_posix(), "sha256": hash_file(path)}
 
 
 def migration_metadata() -> dict:
@@ -45,4 +48,11 @@ def migration_metadata() -> dict:
 
 
 if __name__ == "__main__":
-    print(json.dumps({"openapi": app.openapi(), "migrations": migration_metadata()}))
+    notices = Path("/usr/share/doc/dxscale")
+    print(json.dumps({
+        "openapi": app.openapi(),
+        "migrations": migration_metadata(),
+        "notices": {
+            name: hash_file(notices / name) for name in ("LICENSE", "THIRD_PARTY_NOTICES.md")
+        },
+    }))
