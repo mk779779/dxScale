@@ -1,14 +1,18 @@
 """Trusted, digest-pinned immutable agent registry."""
 
+import json
 import re
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as postgres_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dxscale.contracts.capabilities import validate_capabilities
 from dxscale.contracts.execution import ExecutionLimits, PublishedImage
+from dxscale.contracts.source_provenance import SourceBuildIdentity
 from dxscale.db.models import Agent, AgentVersion, Session, Tenant
 from dxscale.db.session import get_session_factory
 from dxscale.services.errors import ServiceError
@@ -16,6 +20,7 @@ from dxscale.settings import get_settings
 
 _SAMPLE_ID = "langgraph"
 _SAMPLE_AGENT_NAME = "langgraph-sample"
+SOURCE_BUILD_MANIFEST_KEY = "dxscale:source-build"
 _PUBLISHED_IMAGE = TypeAdapter(PublishedImage)
 _SAMPLE_LIMITS = ExecutionLimits(
     timeout_seconds=120, memory_mb=512, cpus=1, max_cost_usd=0.01, pids_limit=128
@@ -46,6 +51,30 @@ def _approved_sample_image(image: str) -> bool:
 
 def _sample_agent_id(tenant_id: str) -> UUID:
     return uuid5(NAMESPACE_URL, f"urn:dxscale:console-sample:{tenant_id}:{_SAMPLE_ID}")
+
+
+def _source_version_id(tenant_id: str, agent_id: str, build_id: str) -> str:
+    scope = json.dumps([tenant_id, agent_id, build_id], separators=(",", ":"))
+    return str(uuid5(NAMESPACE_URL, f"urn:dxscale:source-build-version:{scope}"))
+
+
+def version_source_build(version: AgentVersion) -> SourceBuildIdentity | None:
+    if not isinstance(version.manifest, dict):
+        return None
+    record = version.manifest.get(SOURCE_BUILD_MANIFEST_KEY)
+    if record is None:
+        return None
+    try:
+        source_build = SourceBuildIdentity.model_validate(record)
+    except ValidationError:
+        return None
+    # Older image versions could store this key as ordinary manifest metadata.
+    if (
+        version.id == _source_version_id(version.tenant_id, version.agent_id, source_build.build_id)
+        and source_build.matches_image(version.image)
+    ):
+        return source_build
+    return None
 
 
 async def _lock_tenant(db: AsyncSession, tenant_id: str) -> None:
@@ -82,6 +111,8 @@ async def publish_version(
     entrypoint: list[str],
     allowed_tools: list[str],
     manifest: dict | None = None,
+    *,
+    source_build: SourceBuildIdentity | None = None,
 ) -> dict:
     if manifest is not None and not isinstance(manifest, dict):
         raise ServiceError(422, "invalid_manifest", "Manifest must be an object")
@@ -104,7 +135,6 @@ async def publish_version(
         if not set(allowed_tools).issubset(tenant.allowed_tools):
             raise ServiceError(403, "tool_policy", "Requested tools exceed tenant policy")
         version = AgentVersion(
-            id=str(uuid4()),
             tenant_id=tenant_id,
             agent_id=agent_id,
             image=image,
@@ -112,8 +142,12 @@ async def publish_version(
             allowed_tools=allowed_tools,
             manifest=manifest or {},
         )
-        db.add(version)
-        return {
+        if source_build is None:
+            version.id = str(uuid4())
+            db.add(version)
+        else:
+            await _publish_source_version(db, version, source_build)
+        response = {
             "id": version.id,
             "agent_version_id": version.id,
             "agent_id": agent_id,
@@ -121,6 +155,57 @@ async def publish_version(
             "entrypoint": entrypoint,
             "allowed_tools": allowed_tools,
         }
+        if source_build is not None:
+            response["source_build"] = source_build.model_dump()
+        return response
+
+
+async def _publish_source_version(
+    db: AsyncSession, version: AgentVersion, source_build: SourceBuildIdentity,
+) -> None:
+    if SOURCE_BUILD_MANIFEST_KEY in version.manifest:
+        raise ServiceError(422, "invalid_manifest", "The source build manifest key is reserved")
+    if not source_build.matches_image(version.image):
+        raise ServiceError(422, "source_digest_mismatch", "The source build and image digests differ")
+
+    version.id = _source_version_id(version.tenant_id, version.agent_id, source_build.build_id)
+    version.manifest = {**version.manifest, SOURCE_BUILD_MANIFEST_KEY: source_build.model_dump()}
+    approved = any(
+        binding.workspace_id == version.tenant_id
+        and binding.image == version.image
+        and binding.source_build == source_build
+        for binding in get_settings().approved_source_builds
+    )
+    if approved:
+        insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else postgres_insert
+        # The version primary key arbitrates concurrent publications across API processes.
+        await db.execute(insert(AgentVersion).values(
+            id=version.id,
+            tenant_id=version.tenant_id,
+            agent_id=version.agent_id,
+            image=version.image,
+            entrypoint=version.entrypoint,
+            allowed_tools=version.allowed_tools,
+            manifest=version.manifest,
+        ).on_conflict_do_nothing(index_elements=[AgentVersion.id]))
+
+    previous = await db.scalar(select(AgentVersion).where(
+        AgentVersion.id == version.id,
+        AgentVersion.tenant_id == version.tenant_id,
+        AgentVersion.agent_id == version.agent_id,
+    ))
+    if previous is not None and (
+        previous.image != version.image
+        or previous.entrypoint != version.entrypoint
+        or previous.allowed_tools != version.allowed_tools
+        or json.dumps(previous.manifest, sort_keys=True)
+        != json.dumps(version.manifest, sort_keys=True)
+    ):
+        raise ServiceError(409, "source_build_conflict", "Build ID used for a different publication")
+    if not approved:
+        raise ServiceError(422, "unapproved_source_build", "Source build lacks an operator binding")
+    if previous is None:
+        raise ServiceError(409, "source_build_conflict", "Build ID used for a different publication")
 
 
 async def _sample_is_deployed(

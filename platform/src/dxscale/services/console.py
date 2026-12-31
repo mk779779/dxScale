@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from dxscale.db.models import Agent, AgentVersion, Artifact, Run, Session, Tenant
 from dxscale.db.session import get_session_factory
 from dxscale.execution.artifacts import S3ReportStore
+from dxscale.services import registry
 from dxscale.services.auth import Principal
 from dxscale.services.errors import ServiceError
 from dxscale.services.runs import _public_result, _view
@@ -71,9 +72,17 @@ async def get_agent(tenant_id, agent_id):
 
 def _version(row):
     version = row[0]
-    return {key: getattr(version, key) for key in (
+    result = {key: getattr(version, key) for key in (
         "id", "agent_id", "image", "entrypoint", "allowed_tools", "manifest"
     )}
+    source_build = registry.version_source_build(version)
+    if source_build is not None:
+        result["source_build"] = source_build.model_dump()
+        result["manifest"] = {
+            key: value for key, value in version.manifest.items()
+            if key != registry.SOURCE_BUILD_MANIFEST_KEY
+        }
+    return result
 
 
 async def list_versions(tenant_id, agent_id, *, limit=25, after=None):

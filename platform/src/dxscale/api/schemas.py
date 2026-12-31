@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 
 from dxscale.contracts.capabilities import validate_capabilities
 from dxscale.contracts.execution import ExecutionLimits, PublishedImage
+from dxscale.contracts.source_provenance import SourceBuildIdentity
 
 Identifier = Annotated[str, StringConstraints(min_length=1, max_length=128)]
 RunState = Literal["queued", "running", "completed", "failed", "cancelled"]
@@ -25,6 +26,7 @@ class VersionCreate(Request):
 
     manifest: dict[str, Any] = Field(default_factory=dict)
     limits: ExecutionLimits = Field(default_factory=ExecutionLimits)
+    source_build: SourceBuildIdentity | None = None
 
     @field_validator("manifest")
     @classmethod
@@ -76,6 +78,7 @@ class VersionCreated(BaseModel):
     image: str
     entrypoint: list[str]
     allowed_tools: list[str]
+    source_build: SourceBuildIdentity | None = None
 
 
 class VersionView(BaseModel):
@@ -85,6 +88,7 @@ class VersionView(BaseModel):
     entrypoint: list[str]
     allowed_tools: list[str]
     manifest: dict[str, Any]
+    source_build: SourceBuildIdentity | None = None
 
 
 class SessionCreated(BaseModel):

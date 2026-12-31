@@ -7,15 +7,18 @@ from unittest.mock import Mock
 
 import httpx
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from dxscale.api.main import app
 from dxscale.contracts.execution import ExecutionEvent, ExecutionResult
+from dxscale.contracts.source_provenance import SourceBuildBinding
 from dxscale.db import session as database
 from dxscale.db.models import APIKey, Base, Tenant
 from dxscale.services import registry, runs
 from dxscale.services.auth import hash_key
+from dxscale.settings import Settings
 
 FIRST_IMAGE = "registry.example.invalid/fixture@sha256:" + "a" * 64
 SECOND_IMAGE = "registry.example.invalid/fixture@sha256:" + "b" * 64
@@ -27,6 +30,12 @@ SAMPLE_DEPLOY = f"{SAMPLES}/langgraph/deploy"
 WORKSPACE_A = {"X-DxScale-Expected-Workspace": "workspace-a"}
 WORKSPACE_B = {"X-DxScale-Expected-Workspace": "workspace-b"}
 TASK = "Summarize the synthetic inventory."
+SOURCE_BUILD = {
+    "repository_id": "repository-fixture",
+    "commit_sha": "a1" * 20,
+    "build_id": "build-fixture",
+    "image_digest": FIRST_IMAGE.split("@")[1],
+}
 
 
 @pytest.fixture
@@ -40,7 +49,9 @@ async def engine_api(tmp_path, monkeypatch):
     factory = async_sessionmaker(engine, expire_on_commit=False)
     monkeypatch.setattr(database, "_factory", factory)
     settings = SimpleNamespace(
-        approved_agent_images=[FIRST_IMAGE, SECOND_IMAGE], console_sample_image=None,
+        approved_agent_images=[FIRST_IMAGE, SECOND_IMAGE],
+        approved_source_builds=[],
+        console_sample_image=None,
     )
     monkeypatch.setattr(registry, "get_settings", lambda: settings)
     try:
@@ -92,6 +103,151 @@ async def publish(api, agent_id, image):
 
 async def create_session(api):
     return response_json(await api.post("/v1/sessions", json={}), 201)["id"]
+
+
+def source_binding(workspace_id="workspace-a", image=FIRST_IMAGE, source_build=SOURCE_BUILD):
+    return SourceBuildBinding(workspace_id=workspace_id, image=image, source_build=source_build)
+
+
+def test_source_build_bindings_validate_operator_configuration(monkeypatch):
+    config = source_binding().model_dump()
+    monkeypatch.setenv("DXSCALE_APPROVED_SOURCE_BUILDS", json.dumps([config]))
+    assert Settings(_env_file=None).approved_source_builds == [source_binding()]
+
+    monkeypatch.setenv("DXSCALE_APPROVED_SOURCE_BUILDS", json.dumps([config, config]))
+    with pytest.raises(ValidationError, match="one binding per workspace"):
+        Settings(_env_file=None)
+
+    invalid = {**config, "image": SECOND_IMAGE}
+    monkeypatch.setenv("DXSCALE_APPROVED_SOURCE_BUILDS", json.dumps([invalid]))
+    with pytest.raises(ValidationError, match="digest must match the bound image"):
+        Settings(_env_file=None)
+
+
+async def test_v1_source_publication_requires_exact_binding_and_image_approval(engine_api):
+    engine_api.approved_source_builds = [source_binding()]
+    async with client("fixture-a") as owner, client("fixture-b") as foreign:
+        owner_path = f"/v1/agents/{await create_agent(owner)}/versions"
+        foreign_path = f"/v1/agents/{await create_agent(foreign)}/versions"
+        body = {"image": FIRST_IMAGE, "entrypoint": ENTRYPOINT, "source_build": SOURCE_BUILD}
+
+        assert_error(await foreign.post(owner_path, json=body), 404, "not_found")
+        assert_error(await foreign.post(foreign_path, json=body), 422, "unapproved_source_build")
+        assert_error(await owner.post(owner_path, json={
+            **body, "source_build": {**SOURCE_BUILD, "commit_sha": "b2" * 20},
+        }), 422, "unapproved_source_build")
+        same_digest = FIRST_IMAGE.replace("/fixture@", "/different@")
+        engine_api.approved_agent_images.append(same_digest)
+        assert_error(await owner.post(owner_path, json={**body, "image": same_digest}),
+                     422, "unapproved_source_build")
+        assert_error(await owner.post(owner_path, json={**body, "image": SECOND_IMAGE}),
+                     422, "source_digest_mismatch")
+        engine_api.approved_agent_images.remove(FIRST_IMAGE)
+        assert_error(await owner.post(owner_path, json=body), 422, "unapproved_image")
+        assert response_json(await owner.get(owner_path), 200)["items"] == []
+
+        engine_api.approved_agent_images.append(FIRST_IMAGE)
+        engine_api.approved_source_builds.append(source_binding("workspace-b"))
+        local = response_json(await owner.post(owner_path, json=body), 201)
+        other = response_json(await foreign.post(foreign_path, json=body), 201)
+        assert local["id"] != other["id"]
+        assert local["source_build"] == other["source_build"] == SOURCE_BUILD
+        assert_error(await foreign.get(owner_path), 404, "not_found")
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("commit_sha", "main"),
+    ("commit_sha", "a" * 39),
+    ("commit_sha", "0" * 40),
+    ("image_digest", "sha256:" + "a" * 63),
+    ("repository_id", "https://source.example.invalid/repository"),
+    ("build_id", ""),
+    ("workspace_id", "workspace-b"),
+])
+async def test_v1_source_publication_rejects_invalid_identity(engine_api, field, value):
+    async with client("fixture-a") as owner:
+        path = f"/v1/agents/{await create_agent(owner)}/versions"
+        result = await owner.post(path, json={
+            "image": FIRST_IMAGE,
+            "entrypoint": ENTRYPOINT,
+            "source_build": {**SOURCE_BUILD, field: value},
+        })
+        assert any(issue["loc"] == ["body", "source_build", field]
+                   for issue in response_json(result, 422)["detail"])
+
+
+async def test_v1_source_publication_replays_and_keeps_persisted_provenance(engine_api):
+    engine_api.approved_source_builds = [source_binding()]
+    async with client("fixture-a") as owner:
+        path = f"/v1/agents/{await create_agent(owner)}/versions"
+        body = {
+            "image": FIRST_IMAGE,
+            "entrypoint": ENTRYPOINT,
+            "source_build": SOURCE_BUILD,
+            "manifest": {"fixture": "synthetic", "flag": True},
+            "limits": {"timeout_seconds": 120},
+        }
+        first, second = await asyncio.gather(*(owner.post(path, json=body) for _ in range(2)))
+        version = response_json(first, 201)
+        assert response_json(second, 201) == version
+        assert version["id"] == version["agent_version_id"]
+
+        for change in (
+            {"entrypoint": ["python", "different.py"]},
+            {"limits": {"timeout_seconds": 240}},
+            {"manifest": {"fixture": "synthetic", "flag": 1}},
+            {"source_build": {**SOURCE_BUILD, "commit_sha": "b2" * 20}},
+        ):
+            assert_error(await owner.post(path, json={**body, **change}),
+                         409, "source_build_conflict")
+
+        engine_api.approved_source_builds = []
+        assert_error(await owner.post(path, json=body), 422, "unapproved_source_build")
+
+    async with client("fixture-a") as reopened:
+        saved, = response_json(await reopened.get(path), 200)["items"]
+        assert saved["id"] == version["id"]
+        assert saved["source_build"] == SOURCE_BUILD
+        assert saved["manifest"]["fixture"] == "synthetic"
+        assert saved["manifest"]["limits"]["timeout_seconds"] == 120
+        assert registry.SOURCE_BUILD_MANIFEST_KEY not in saved["manifest"]
+
+
+async def test_v1_source_publication_concurrent_conflict_keeps_one_version(engine_api):
+    engine_api.approved_source_builds = [source_binding()]
+    async with client("fixture-a") as owner:
+        path = f"/v1/agents/{await create_agent(owner)}/versions"
+        body = {"image": FIRST_IMAGE, "entrypoint": ENTRYPOINT, "source_build": SOURCE_BUILD}
+        requests = (body, {**body, "entrypoint": ["python", "different.py"]})
+        outcomes = await asyncio.gather(*(owner.post(path, json=payload) for payload in requests))
+        assert sorted(response.status_code for response in outcomes) == [201, 409]
+        success, conflict = sorted(outcomes, key=lambda response: response.status_code)
+        assert_error(conflict, 409, "source_build_conflict")
+        saved, = response_json(await owner.get(path), 200)["items"]
+        assert saved["id"] == success.json()["id"]
+        assert saved["entrypoint"] == success.json()["entrypoint"]
+
+
+async def test_v1_image_publication_keeps_legacy_manifest_and_separate_versions(engine_api):
+    engine_api.approved_source_builds = [source_binding()]
+    async with client("fixture-a") as owner:
+        path = f"/v1/agents/{await create_agent(owner)}/versions"
+        body = {
+            "image": FIRST_IMAGE,
+            "entrypoint": ENTRYPOINT,
+            "manifest": {registry.SOURCE_BUILD_MANIFEST_KEY: SOURCE_BUILD},
+        }
+        first = response_json(await owner.post(path, json=body), 201)
+        second = response_json(await owner.post(path, json=body), 201)
+        assert first["id"] != second["id"]
+        assert "source_build" not in first
+        assert_error(await owner.post(path, json={**body, "source_build": SOURCE_BUILD}),
+                     422, "invalid_manifest")
+        saved = response_json(await owner.get(path), 200)["items"]
+        assert {version["id"] for version in saved} == {first["id"], second["id"]}
+        assert all("source_build" not in version for version in saved)
+        assert all(version["manifest"][registry.SOURCE_BUILD_MANIFEST_KEY] == SOURCE_BUILD
+                   for version in saved)
 
 
 async def test_v1_admission_replays_within_the_workspace(engine_api):
