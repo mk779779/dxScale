@@ -14,6 +14,7 @@ from sqlalchemy import select
 
 from dxscale.contracts.capabilities import COMPLETED_TURN_HISTORY, validate_capabilities
 from dxscale.contracts.execution import (
+    PLATFORM_EVENT_KEY_PREFIX,
     CompletedRunAuthority,
     ExecutionEvent,
     ExecutionLimits,
@@ -299,7 +300,7 @@ def _fence(run: Run, attempt_token: str | None):
 async def append_execution_event(
     tenant_id: str, run_id: str, event: ExecutionEvent, *, attempt_token: str | None = None
 ):
-    if event.event_key.startswith("platform:"):
+    if event.event_key.startswith(PLATFORM_EVENT_KEY_PREFIX):
         raise ServiceError(422, "reserved_event_key", "Reserved platform event key")
     async with get_session_factory()() as db, db.begin():
         run = await _get(db, tenant_id, run_id, True)

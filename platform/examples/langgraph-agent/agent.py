@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 REQUEST = Path("/run/dxscale/request.json")
 WORKSPACE = Path("/workspace")
+TOOL_CALL_ID = "add-1"
 
 
 class Task(BaseModel):
@@ -38,7 +39,9 @@ def plan(state: State):
         "messages": [
             AIMessage(
                 content="",
-                tool_calls=[{"name": add_numbers.name, "args": state["numbers"], "id": "add-1"}],
+                tool_calls=[
+                    {"name": add_numbers.name, "args": state["numbers"], "id": TOOL_CALL_ID}
+                ],
             )
         ]
     }
@@ -93,7 +96,7 @@ def run(request_file: Path, workspace: Path) -> int:
         with tracing_context(enabled=False):
             state = build_graph().invoke({"numbers": task.model_dump(), "messages": []})
         message = state["messages"][-1]
-        if not isinstance(message, ToolMessage) or message.tool_call_id != "add-1":
+        if not isinstance(message, ToolMessage) or message.tool_call_id != TOOL_CALL_ID:
             raise ValueError("Unexpected tool response")
         value = int(message.content)
     except Exception:  # noqa: BLE001 -- runner boundary keeps private exception details local
@@ -104,9 +107,9 @@ def run(request_file: Path, workspace: Path) -> int:
 
     event = {
         "schema_version": 1,
-        "event_key": "langgraph:add-1",
+        "event_key": f"langgraph:{TOOL_CALL_ID}",
         "type": "tool.completed",
-        "payload": {"tool": add_numbers.name, "call_id": "add-1"},
+        "payload": {"tool": add_numbers.name, "call_id": TOOL_CALL_ID},
     }
     with (directory / "events.jsonl").open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(event) + "\n")
