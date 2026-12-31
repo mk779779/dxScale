@@ -1,0 +1,5 @@
+schema_version: 1
+name: langgraph-add-numbers
+description: A provider-free LangGraph agent that adds two integers.
+image: SAMPLE_IMAGE_DIGEST
+entrypoint: [python, /opt/agent/agent.py]

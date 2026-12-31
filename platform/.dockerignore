@@ -15,6 +15,7 @@
 !console/src/types.ts
 !console/tsconfig.json
 !console/vite.config.ts
+!local_operator.py
 !migrations/env.py
 !migrations/script.py.mako
 !migrations/versions/023faa0f1acb_initial_metadata.py
