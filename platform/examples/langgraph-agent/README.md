@@ -51,7 +51,10 @@ synthetic. Set the actual digest in the deployment manifest after publishing.
 The first `uv run` may download the locked CLI dependencies. A pass reports
 `"status":"passed"` and `"events_checked":1`. For example, an event with schema
 version 2 produces `events.jsonl line 1 schema_version must be 1`. Correct
-the indicated field and rerun the checker.
+the indicated field and rerun the checker. The checker also supports managed
+LangGraph projects with entrypoints under `/app`. For projects that bundle a
+wheelhouse, add `--require-staged-wheels` to check for a nonempty `wheels/`
+directory of wheel files.
 
 Exercise the real tool in a separate Python environment. These tests compare the
 emitted result and event against the samples, validate the example task, check
