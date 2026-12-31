@@ -1,0 +1,131 @@
+name: Engine candidate
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/engine-*.yml'
+      - 'platform/**'
+      - 'tools/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/engine-*.yml'
+      - 'platform/**'
+      - 'tools/**'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Candidate SemVer without the v prefix
+        type: string
+        required: true
+      baseline:
+        description: Reviewed predecessor commit SHA for the upgrade rehearsal
+        type: string
+        required: true
+      baseline_image:
+        description: Published predecessor image by digest (empty for a source-built predecessor)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: engine-candidate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  qualify:
+    name: Qualify engine candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - name: Select scratch paths
+        run: |
+          receipt_dir=$(mktemp -d "$RUNNER_TEMP/engine-receipt.XXXXXX")
+          printf 'RELEASE_DIR=%s/engine-release\nRECEIPT=%s/engine-rehearsal.json\n' \
+            "$RUNNER_TEMP" "$receipt_dir" >> "$GITHUB_ENV"
+
+      - name: Check out source and predecessor
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Run offline release and qualification tests
+        run: |
+          python3 -B -m unittest discover -s tools -p test_release_engine.py
+          python3 -B -m unittest discover -s tools/qualification
+
+      - name: Install OCI tooling
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends skopeo
+
+      - name: Rebuild engine and compare manifests
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [[ -z "$VERSION" ]]; then
+            VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("platform/pyproject.toml", "rb"))["project"]["version"])')
+          fi
+          python3 tools/release_engine.py build --version="$VERSION" --platform linux/amd64 --output "$RELEASE_DIR"
+
+      - name: Inventory the exact image
+        run: bash tools/release/inventory.sh "$RELEASE_DIR" report
+
+      - name: Retain attribution evidence
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-attribution
+          path: |
+            ${{ runner.temp }}/engine-release/manifest.oci.json
+            ${{ runner.temp }}/engine-release/sbom.spdx.json
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Rehearse upgrade and independent restore
+        env:
+          BASELINE: ${{ inputs.baseline || github.event.pull_request.base.sha || github.event.before }}
+          BASELINE_IMAGE: ${{ inputs.baseline_image }}
+        run: |
+          [[ "$BASELINE" =~ ^[a-f0-9]{40}$ ]]
+          bash tools/release/rehearse.sh "$BASELINE" "$RELEASE_DIR" "$RECEIPT" "$BASELINE_IMAGE"
+
+      - name: Record qualified digest
+        run: |
+          jq -e -f tools/release/qualification.jq "$RECEIPT" > "$RUNNER_TEMP/engine-compatibility.json"
+          # shellcheck disable=SC2016
+          {
+            printf 'Qualified engine for commit `%s`\n\n' "$GITHUB_SHA"
+            printf 'Version `%s`\n\n' "$(jq -er '.version' "$RELEASE_DIR/release.json")"
+            printf 'OCI manifest `%s`\n\n' "$(jq -er '.image.digest' "$RELEASE_DIR/release.json")"
+            printf 'Upgrade and restore receipt SHA-256 `%s`\n' "$(sha256sum "$RUNNER_TEMP/engine-compatibility.json" | cut -d' ' -f1)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Register qualification evidence
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          jq -n --arg source "$GITHUB_SHA" \
+            --arg version "$(jq -er '.version' "$RELEASE_DIR/release.json")" \
+            --arg digest "$(jq -er '.image.digest' "$RELEASE_DIR/release.json")" \
+            --arg receipt "$(sha256sum "$RUNNER_TEMP/engine-compatibility.json" | cut -d' ' -f1)" \
+            '{source: $source, version: $version, digest: $digest, rehearsal_sha256: $receipt}' \
+            > "$RUNNER_TEMP/qualified-engine.json"
+
+      - name: Retain the qualification record
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qualified-engine
+          path: |
+            ${{ runner.temp }}/qualified-engine.json
+            ${{ runner.temp }}/engine-compatibility.json
+          if-no-files-found: error
+          retention-days: 14
