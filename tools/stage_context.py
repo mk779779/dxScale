@@ -55,9 +55,16 @@ def stage(name, destination, *, revision=None):
         )
 
     destination.mkdir(mode=0o700)
+    directories = {destination}
     for path, mode, content in payload.values():
         target = destination.joinpath(*path.parts)
-        target.parent.mkdir(parents=True, exist_ok=True)
+        for parent in reversed(path.parents):
+            directory = destination / parent
+            if directory not in directories:
+                directory.mkdir(mode=0o755)
+                # Docker copies these modes even when the installer uses umask 077.
+                directory.chmod(0o755)
+                directories.add(directory)
         with target.open("xb") as file:
             file.write(content)
         target.chmod(mode)

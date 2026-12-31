@@ -1,8 +1,9 @@
-"""Exercise installer sample selection without contacting a Docker daemon."""
+"""Exercise installer packaging and sample selection without a Docker daemon."""
 
 import importlib
 import json
 import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -13,6 +14,30 @@ import pytest
 IMAGE = "127.0.0.1:55000/dxscale/langgraph@sha256:" + "a" * 64
 OTHER = "127.0.0.1:55000/dxscale/other@sha256:" + "b" * 64
 SAMPLE_ENV = "DXSCALE_CONSOLE_SAMPLE_IMAGE"
+
+
+@pytest.mark.parametrize(("name", "files"), [
+    ("platform", ("src/dxscale/db/session.py", "migrations/env.py", "console/src/main.tsx")),
+    ("langgraph", ("agent.py", "requirements.txt")),
+])
+def test_staged_context_modes_with_private_umask(monkeypatch, tmp_path, name, files):
+    tools = Path(__file__).resolve().parents[2] / "tools"
+    monkeypatch.syspath_prepend(str(tools))
+    stage_context = importlib.import_module("stage_context")
+    destination = tmp_path / "context"
+
+    prior_umask = os.umask(0o077)
+    try:
+        stage_context.stage(name, destination)
+    finally:
+        os.umask(prior_umask)
+
+    assert stat.S_IMODE(destination.stat().st_mode) == 0o700
+    for directory in destination.rglob("*"):
+        if directory.is_dir():
+            assert stat.S_IMODE(directory.stat().st_mode) == 0o755, directory
+    for file in files:
+        assert stat.S_IMODE((destination / file).stat().st_mode) == 0o644, file
 
 
 @pytest.fixture
