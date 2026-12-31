@@ -150,6 +150,27 @@ class ChartTest(unittest.TestCase):
         self.assertEqual(env["DXSCALE_KUBERNETES_NAMESPACE"]["value"], SANDBOX_NAMESPACE)
         self.assertEqual(env["DXSCALE_EXECUTION_STATE_ROOT"]["value"], "/var/lib/dxscale/execution")
 
+    def test_custom_images_and_openrouter_reference(self):
+        image = "registry.example.com/agent@sha256:" + "3" * 64
+        grant = {
+            "image": image, "tenant_id": "workspace", "entrypoint": ["python", "/app/agent.py"],
+            "secret_name": "openrouter", "model": "vendor/model:free",
+        }
+        docs = self.render(
+            "--set-string", "execution.sampleImage=", "--set-json", f"execution.approvedImages={json.dumps([image])}",
+            "--set-json", f"execution.openRouter={json.dumps(grant)}",
+        )
+        for role in ("api", "worker"):
+            container, = docs["Deployment", f"test-release-{role}"]["spec"]["template"]["spec"]["containers"]
+            env = env_by_name(container)
+            self.assertEqual(json.loads(env["DXSCALE_APPROVED_AGENT_IMAGES"]["value"]), [image])
+            self.assertEqual(env["DXSCALE_CONSOLE_SAMPLE_IMAGE"]["value"], "")
+            if role == "worker":
+                self.assertEqual(json.loads(env["DXSCALE_KUBERNETES_OPENROUTER"]["value"]), grant)
+            else:
+                self.assertNotIn("DXSCALE_KUBERNETES_OPENROUTER", env)
+        self.assertNotEqual(helm("template", "--set-json", f"execution.openRouter={json.dumps(grant)}").returncode, 0)
+
     def test_ingress_targets_service_with_tls(self):
         manifest = self.render()
         ingress = manifest["Ingress", "test-release-api"]["spec"]

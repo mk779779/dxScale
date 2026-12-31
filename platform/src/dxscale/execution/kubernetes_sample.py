@@ -1,4 +1,4 @@
-"""Python bootstrap passed to the approved LangGraph image as Job container code.
+"""Python bootstrap passed to an approved Python image as Job container code.
 
 Use the image's existing file-based entrypoint. Project only the bounded,
 structured response to the Kubernetes termination message.
@@ -14,11 +14,23 @@ from pathlib import Path
 MESSAGE_LIMIT = 4096
 
 
+def redact(value, secret):
+    if isinstance(value, str):
+        return value.replace(secret, "[REDACTED]")
+    if isinstance(value, dict):
+        return {redact(key, secret): redact(item, secret) for key, item in value.items()}
+    if isinstance(value, list):
+        return [redact(item, secret) for item in value]
+    return value
+
+
 def main() -> int:
     request_bytes = base64.b64decode(os.environ.pop("DXSCALE_SAMPLE_REQUEST"), validate=True)
     request = json.loads(request_bytes)
+    entrypoint = request.pop("entrypoint", ["python", "/opt/agent/agent.py"])
     request_file = Path("/run/dxscale/request.json")
-    request_file.write_bytes(request_bytes)
+    request_file.write_text(json.dumps(request))
+    request_file.chmod(0o400)
     workspace = Path("/workspace")
     directory = (
         workspace / ".dxscale" / "runs" / hashlib.sha256(request["run_id"].encode()).hexdigest()
@@ -26,7 +38,7 @@ def main() -> int:
     directory.mkdir(parents=True)
 
     process = subprocess.run(
-        ["python", "/opt/agent/agent.py"],
+        entrypoint,
         cwd=workspace,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
@@ -46,9 +58,11 @@ def main() -> int:
         if len(lines) > MESSAGE_LIMIT or not lines.endswith(b"\n"):
             return 1
         events = [json.loads(line) for line in lines.splitlines()]
-    envelope = json.dumps(
-        {"schema_version": 1, "events": events, "result": result}, allow_nan=False
-    ).encode()
+    payload = {"schema_version": 1, "events": events, "result": result}
+    key = os.environ.get("OPENROUTER_API_KEY")
+    if key:
+        payload = redact(payload, key)
+    envelope = json.dumps(payload, allow_nan=False).encode()
     if len(envelope) > MESSAGE_LIMIT:
         return 1
     Path("/dev/termination-log").write_bytes(envelope)

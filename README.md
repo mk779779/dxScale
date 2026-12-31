@@ -29,6 +29,10 @@ Open [the local console](http://127.0.0.1:58000/console/) and enter the API key 
 
 Copy the [LangGraph starter](platform/examples/langgraph-agent/README.md), change its tool and validate it locally. The walkthrough builds and deploys the approved image by digest, then reopens the saved result and tool event in the console after a restart. The example runs without provider credentials.
 
+## Local agent deployment on Kubernetes
+
+Use the dxScale CLI to create a local k3d cluster or connect to an existing dxScale Helm release. Build a committed Python LangChain or LangGraph project, approve its image digest in the release, and deploy it to the engine. Run it from the CLI or API and find the agent and saved run in the console. An optional workspace-scoped OpenRouter smoke test uses a Kubernetes Secret and restricted provider egress. [Kubernetes agent walkthrough](docs/kubernetes-agent-cli.md)
+
 ## Engine API
 
 Use the [v1 engine contract](platform/docs/engine-api-v1.md) to register an approved image, submit a run and reopen saved activity from a console or headless client. A running engine serves the OpenAPI document at `/openapi.json`.

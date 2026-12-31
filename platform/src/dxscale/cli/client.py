@@ -37,9 +37,9 @@ class Client:
             request_id = response.headers.get("x-request-id", "unavailable")
             raise APIError(f"API returned HTTP {response.status_code} (request ID: {request_id})")
 
-    def request(self, method: str, path: str, *, body=None, idempotency_key=None) -> Any:
+    def request(self, method: str, path: str, *, body=None, idempotency_key=None, params=None) -> Any:
         headers = {"Idempotency-Key": idempotency_key} if idempotency_key else {}
-        response = self.http.request(method, path.lstrip("/"), json=body, headers=headers)
+        response = self.http.request(method, path.lstrip("/"), json=body, headers=headers, params=params)
         self.check(response)
         return response.json() if response.content else None
 

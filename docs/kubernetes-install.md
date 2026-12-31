@@ -1,5 +1,7 @@
 # Install dxScale with Helm
 
+For the CLI path from a local project to a saved run, see [Deploy a local agent to Kubernetes](kubernetes-agent-cli.md).
+
 Use this guide for the self-hosted dxScale engine, dispatcher and
 provider-free LangGraph worker. The chart uses operator-managed PostgreSQL,
 Temporal and S3-compatible storage. The same engine image can serve the

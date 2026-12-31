@@ -3,8 +3,10 @@
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 
+import httpx
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.graph import END, START, MessagesState, StateGraph
@@ -55,6 +57,33 @@ def build_graph():
     graph.add_edge("plan", "tool")
     graph.add_edge("tool", END)
     return graph.compile()
+
+
+def check_openrouter(key: str, model: str) -> dict:
+    if not key or not re.fullmatch(r"[a-z0-9_-]+/[a-zA-Z0-9_.-]+:free", model):
+        raise ValueError("OpenRouter smoke test requires an explicit free model")
+    with httpx.stream(
+        "POST", "https://openrouter.ai/api/v1/chat/completions",
+        headers={"Authorization": f"Bearer {key}"},
+        json={
+            "model": model, "max_tokens": 32, "usage": {"include": True},
+            "provider": {"allow_fallbacks": False},
+            "messages": [{"role": "user", "content": "Reply with the word OK."}],
+        },
+        timeout=20, follow_redirects=False, trust_env=False,
+    ) as response:
+        response.raise_for_status()
+        body = bytearray()
+        for chunk in response.iter_bytes(chunk_size=4096):
+            body.extend(chunk)
+            if len(body) > 16384:
+                raise ValueError("OpenRouter response exceeds smoke test limit")
+    data = json.loads(body)
+    cost = data["usage"]["cost"]
+    reply = data["choices"][0]["message"]["content"]
+    if type(cost) not in {int, float} or cost != 0 or not isinstance(reply, str) or not reply.strip():
+        raise ValueError("OpenRouter did not return a reply with verified zero cost")
+    return {"model": model, "reply": reply.replace(key, "[REDACTED]")[:512]}
 
 
 def finish(directory: Path, result: dict):
@@ -115,12 +144,20 @@ def run(request_file: Path, workspace: Path) -> int:
         stream.write(json.dumps(event) + "\n")
         stream.flush()
         os.fsync(stream.fileno())
+    result = {"value": value, "tool": add_numbers.name}
+    provider_key = os.environ.get("OPENROUTER_API_KEY")
+    if provider_key or os.environ.get("OPENROUTER_MODEL"):
+        try:
+            result["openrouter"] = check_openrouter(provider_key or "", os.environ.get("OPENROUTER_MODEL", ""))
+        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
+            finish(directory, {"status": "failed", "error_code": "openrouter_smoke_failed"})
+            return 1
     finish(
         directory,
         {
             "status": "completed",
             "cost_usd": 0,
-            "result": {"value": value, "tool": add_numbers.name},
+            "result": result,
         },
     )
     return 0

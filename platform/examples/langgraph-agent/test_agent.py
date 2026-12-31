@@ -1,12 +1,14 @@
 import hashlib
 import json
+import os
 import socket
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from agent import run
+import httpx
+from agent import check_openrouter, run
 
 PROJECT = Path(__file__).resolve().parent
 SAMPLES = PROJECT / "samples"
@@ -36,8 +38,9 @@ class ManagedRunContractTest(unittest.TestCase):
     def submit(self, task: str) -> int:
         request = {**self.request_data, "task": task}
         self.request.write_text(json.dumps(request), encoding="utf-8")
-        with patch.object(
-            socket.socket, "connect", side_effect=AssertionError("unexpected egress")
+        with (
+            patch.dict(os.environ, {"OPENROUTER_API_KEY": "", "OPENROUTER_MODEL": ""}),
+            patch.object(socket.socket, "connect", side_effect=AssertionError("unexpected egress")),
         ):
             return run(self.request, self.workspace)
 
@@ -59,6 +62,24 @@ class ManagedRunContractTest(unittest.TestCase):
         self.assertEqual(self.submit('{"a":1,"b":0}'), 2)
         self.assertEqual(read_json(self.result), read_json(SAMPLES / "result.json"))
         self.assertEqual(read_events(self.events), read_events(SAMPLES / "events.jsonl"))
+
+    def test_openrouter_verifies_free_usage_and_uses_only_the_synthetic_prompt(self):
+        key = "synthetic-credential"
+        request = httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
+        body = {"usage": {"cost": 0}, "choices": [{"message": {"content": f"OK {key}"}}]}
+        with patch("agent.httpx.stream") as stream:
+            stream.return_value.__enter__.return_value = httpx.Response(200, request=request, json=body)
+            self.assertEqual(check_openrouter(key, "vendor/model:free"),
+                             {"model": "vendor/model:free", "reply": "OK [REDACTED]"})
+            self.assertEqual(stream.call_args.kwargs["json"]["messages"],
+                             [{"role": "user", "content": "Reply with the word OK."}])
+            self.assertEqual(stream.call_args.kwargs["headers"], {"Authorization": f"Bearer {key}"})
+            with self.assertRaisesRegex(ValueError, "explicit free model"):
+                check_openrouter(key, "vendor/paid")
+            body["usage"]["cost"] = 0.01
+            stream.return_value.__enter__.return_value = httpx.Response(200, request=request, json=body)
+            with self.assertRaisesRegex(ValueError, "verified zero cost"):
+                check_openrouter(key, "vendor/model:free")
 
 
 if __name__ == "__main__":

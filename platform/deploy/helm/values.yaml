@@ -38,6 +38,9 @@ artifactStore:
 
 execution:
   sampleImage: ""
+  approvedImages: []
+  imagePullSecrets: []
+  openRouter: null
 
 api:
   replicas: 1

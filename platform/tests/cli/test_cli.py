@@ -1,4 +1,7 @@
 import json
+import subprocess
+import tarfile
+from pathlib import Path
 
 import httpx
 import pytest
@@ -39,6 +42,100 @@ def test_deploy_matches_api(tmp_path, monkeypatch):
     from dxscale.contracts.execution import ExecutionLimits
     assert payload.limits == ExecutionLimits()
     assert payload.manifest["limits"] == ExecutionLimits().model_dump()
+
+
+def test_build_uses_committed_project_and_returns_pushed_digest(tmp_path, monkeypatch):
+    from dxscale.cli import source
+
+    checkout = tmp_path / "repo"
+    project = checkout / "agents" / "local"
+    project.mkdir(parents=True)
+    (checkout / "unrelated.txt").write_text("belongs to another project")
+    (project / "Dockerfile").write_text("FROM scratch\n")
+    (project / "dxscale.yaml").write_text("schema_version: 1\nname: local\nentrypoint: [python, /app/agent.py]\n")
+    for args in (["init", "-q"], ["add", "."], ["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                                           "commit", "-qm", "fixture"]):
+        subprocess.run(["git", "-C", str(checkout), *args], check=True)
+    (checkout / "untracked.txt").write_text("outside selected project")
+
+    run = subprocess.run
+
+    def execute(command, **kwargs):
+        if command[0] != "docker":
+            return run(command, **kwargs)
+        assert command[:4] == ["docker", "buildx", "build", "--push"]
+        with tarfile.open(fileobj=kwargs["stdin"]) as archive:
+            assert sorted(archive.getnames()) == ["Dockerfile", "dxscale.yaml"]
+        metadata = Path(command[command.index("--metadata-file") + 1])
+        metadata.write_text(json.dumps({"containerimage.digest": "sha256:" + "d" * 64}))
+
+    monkeypatch.setattr(source.subprocess, "run", execute)
+    args = ["build", str(project), "--repository", "registry.example/team/agent"]
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert Manifest.model_validate_json(result.stdout).image == "registry.example/team/agent@sha256:" + "d" * 64
+    (project / "Dockerfile").write_text("FROM changed\n")
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 2
+    assert "Commit the selected project's changes" in result.stderr
+
+
+def test_list_agents_follows_workspace_cursor(monkeypatch):
+    queries = []
+
+    def handle(request):
+        queries.append(dict(request.url.params))
+        cursor = request.url.params.get("after")
+        return httpx.Response(200, json={"items": [{"id": cursor or "first"}],
+                                         "next_cursor": None if cursor else "second"})
+
+    result = invoke(monkeypatch, handle, ["agents", "--query", "local"])
+    assert result.exit_code == 0, result.output
+    assert queries == [{"q": "local"}, {"q": "local", "after": "second"}]
+    assert [json.loads(row)["id"] for row in result.stdout.splitlines()] == ["first", "second"]
+
+
+def test_cluster_create_writes_an_owner_only_kubeconfig(tmp_path, monkeypatch):
+    from dxscale.cli import kubernetes
+
+    commands = []
+
+    def run(command, **kwargs):
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout=b"kubeconfig credentials")
+
+    monkeypatch.setattr(kubernetes.subprocess, "run", run)
+    config = tmp_path / "local.config"
+    args = ["cluster", "create", "test", "--kubeconfig", str(config), "--native-snapshotter"]
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert "kubeconfig credentials" not in result.output
+    assert config.stat().st_mode & 0o777 == 0o600
+    assert "--kubeconfig-update-default=false" in commands[0]
+    assert "--k3s-arg=--snapshotter=native@server:0" in commands[0]
+    assert CliRunner().invoke(app, args).exit_code == 2
+    assert len(commands) == 2
+
+
+def test_openrouter_secret_reaches_kubectl_only_over_stdin(monkeypatch):
+    from dxscale.cli import kubernetes
+
+    key = "synthetic-openrouter-credential"
+
+    def run(command, **kwargs):
+        assert key not in str(command)
+        assert "OPENROUTER_API_KEY" not in kwargs["env"]
+        assert kwargs["stderr"] == subprocess.DEVNULL
+        secret = json.loads(kwargs["input"])
+        assert secret["metadata"]["namespace"] == "sandbox"
+        assert secret["stringData"]["api-key"] == key
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(kubernetes.subprocess, "run", run)
+    monkeypatch.setenv("OPENROUTER_API_KEY", key)
+    result = CliRunner().invoke(app, ["cluster", "openrouter-secret", "--context", "test", "--sandbox", "sandbox"])
+    assert result.exit_code == 0, result.output
+    assert key not in result.output
 
 
 @pytest.mark.parametrize("image", ["image:latest", "image@sha256:abcd", "image@sha256:" + "A" * 64])

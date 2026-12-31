@@ -4,6 +4,11 @@
 {{- $component := index $.Values $role }}
 {{- $worker := eq $role "worker" }}
 {{- $api := eq $role "api" }}
+{{- $sample := $.Values.execution.sampleImage }}
+{{- $approved := $.Values.execution.approvedImages }}
+{{- if $sample }}
+{{- $approved = prepend $approved $sample }}
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -81,15 +86,21 @@ spec:
             {{- if or $api $worker }}
             {{- include "dxscale.artifactEnv" $.Values.artifactStore | nindent 12 }}
             - name: DXSCALE_APPROVED_AGENT_IMAGES
-              value: {{ list $.Values.execution.sampleImage | toJson | quote }}
+              value: {{ $approved | uniq | toJson | quote }}
             - name: DXSCALE_CONSOLE_SAMPLE_IMAGE
-              value: {{ $.Values.execution.sampleImage | quote }}
+              value: {{ $sample | quote }}
             {{- end }}
             {{- if $worker }}
             - name: DXSCALE_EXECUTION_BACKEND
               value: kubernetes
             - name: DXSCALE_KUBERNETES_NAMESPACE
               value: {{ $component.namespace | quote }}
+            - name: DXSCALE_KUBERNETES_IMAGE_PULL_SECRETS
+              value: {{ $.Values.execution.imagePullSecrets | toJson | quote }}
+            {{- with $.Values.execution.openRouter }}
+            - name: DXSCALE_KUBERNETES_OPENROUTER
+              value: {{ toJson . | quote }}
+            {{- end }}
             - name: DXSCALE_WORKER_CONCURRENCY
               value: {{ $component.concurrency | quote }}
             - name: DXSCALE_EXECUTION_STATE_ROOT

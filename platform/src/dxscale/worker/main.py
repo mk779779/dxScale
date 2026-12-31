@@ -19,7 +19,7 @@ from dxscale.agent_runtime.provider import (
     provider_environment,
 )
 from dxscale.execution.docker import DockerConnector
-from dxscale.execution.kubernetes import InClusterAPI, KubernetesConnector
+from dxscale.execution.kubernetes import InClusterAPI, KubernetesConnector, OpenRouterBinding
 from dxscale.settings import get_settings
 from dxscale.worker.activities import ExecutionActivities
 from dxscale.worker.credentials import request_credentials
@@ -113,8 +113,9 @@ async def run() -> None:
 
     settings = get_settings()
     sample = settings.console_sample_image
-    if not sample or sample not in settings.approved_agent_images:
-        raise ValueError("kubernetes_approved_sample_image_required")
+    if not settings.approved_agent_images or (sample and sample not in settings.approved_agent_images):
+        raise ValueError("kubernetes_approved_image_required")
+    openrouter = os.environ.get("DXSCALE_KUBERNETES_OPENROUTER")
     account = Path("/var/run/secrets/kubernetes.io/serviceaccount")
     namespace = os.environ["DXSCALE_KUBERNETES_NAMESPACE"]
     if namespace == account.joinpath("namespace").read_text().strip():
@@ -131,6 +132,9 @@ async def run() -> None:
                 namespace,
                 sample,
                 InClusterAPI(http, account / "token"),
+                approved_images=settings.approved_agent_images,
+                image_pull_secrets=json.loads(os.environ.get("DXSCALE_KUBERNETES_IMAGE_PULL_SECRETS", "[]")),
+                openrouter=OpenRouterBinding.model_validate_json(openrouter) if openrouter else None,
             )
         )
 
