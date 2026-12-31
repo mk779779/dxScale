@@ -1,0 +1,169 @@
+name: Publish engine
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Approved MAJOR.MINOR.PATCH release
+        type: string
+        required: true
+      source_sha:
+        description: Exact reviewed public main commit
+        type: string
+        required: true
+      digest:
+        description: Exact qualified sha256 OCI manifest digest
+        type: string
+        required: true
+      qualification_run:
+        description: Engine candidate workflow run ID
+        type: string
+        required: true
+      rights_comment:
+        description: Distribution approval comment ID on issue 3
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: dxscale-engine-publication
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository_id == '1518660285' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      actions: read
+      issues: read
+      packages: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    env:
+      GH_REPO: mk779779/dxScale
+      IMAGE: ghcr.io/mk779779/dxscale-engine
+      VERSION: ${{ inputs.version }}
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      IMAGE_DIGEST: ${{ inputs.digest }}
+      QUALIFICATION_RUN: ${{ inputs.qualification_run }}
+      RIGHTS_COMMENT: ${{ inputs.rights_comment }}
+    steps:
+      - name: Select release scratch path
+        run: printf 'RELEASE_DIR=%s/engine-release\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - name: Check out publish controls
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install OCI tooling
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends skopeo
+
+      - name: Verify source, approved digest, hosted checks and registry access
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/release/check_publication.sh
+
+      - name: Download hosted qualification record
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: qualified-engine
+          run-id: ${{ inputs.qualification_run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/qualified
+
+      - name: Review qualification identity and reproduce approved OCI
+        run: |
+          witness="$RUNNER_TEMP/qualified/engine-compatibility.json"
+          checksum=$(sha256sum "$witness" | cut -d' ' -f1)
+          jq -e --arg source "$SOURCE_SHA" --arg version "$VERSION" --arg digest "$IMAGE_DIGEST" \
+            --arg checksum "$checksum" \
+            '.source == $source and .version == $version and .digest == $digest and
+             .rehearsal_sha256 == $checksum' "$RUNNER_TEMP/qualified/qualified-engine.json" >/dev/null
+          jq -e --arg source "$SOURCE_SHA" --arg digest "$IMAGE_DIGEST" \
+            '.schema_version == 1 and .status == "passed" and
+             .candidate.source == $source and .candidate.digest == $digest and
+             .baseline.source != $source and .baseline.digest != $digest and
+             .restore.migration_head == .candidate.migration_head and
+             (.candidate.baseline_readback_checks | index("preserved_history_and_artifact") != null) and
+             (.restore.baseline_readback_checks | index("preserved_history_and_artifact") != null) and
+             (.restore.candidate_readback_checks | index("preserved_history_and_artifact") != null)' "$witness" >/dev/null
+          python3 tools/release_engine.py build --version="$VERSION" --platform linux/amd64 --output "$RELEASE_DIR"
+          python3 tools/release_engine.py verify "$RELEASE_DIR" --digest "$IMAGE_DIGEST"
+          jq -e --arg version "$VERSION" '.version == $version' "$RELEASE_DIR/release.json" >/dev/null
+          jq -e --arg migration "$(jq -er '.candidate.migration_head' "$witness")" \
+            '.heads == [$migration]' "$RELEASE_DIR/migrations.json" >/dev/null
+
+      - name: Scan before registry upload
+        run: bash tools/release/inventory.sh "$RELEASE_DIR" enforce
+
+      - name: Record contract checksums
+        run: |
+          cp "$RUNNER_TEMP/qualified/qualified-engine.json" \
+            "$RUNNER_TEMP/qualified/engine-compatibility.json" "$RELEASE_DIR/"
+          cd "$RELEASE_DIR"
+          sha256sum release.json openapi.json migrations.json manifest-v1.schema.json \
+            manifest.oci.json sbom.spdx.json qualified-engine.json engine-compatibility.json > SHA256SUMS
+
+      - name: Authenticate to the approved registry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+      - name: Stage reviewed OCI manifest by digest
+        run: bash tools/release/publish_image.sh stage
+
+      - name: Attest image provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ env.IMAGE_DIGEST }}
+          push-to-registry: true
+
+      - name: Attest image package inventory
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ env.IMAGE_DIGEST }}
+          sbom-path: ${{ env.RELEASE_DIR }}/sbom.spdx.json
+          push-to-registry: true
+
+      - name: Attest release contract checksums
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ env.RELEASE_DIR }}/SHA256SUMS
+
+      - name: Verify evidence and promote the version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          signer="$GH_REPO/.github/workflows/engine-publish.yml"
+          gh attestation verify "oci://$IMAGE@$IMAGE_DIGEST" --repo "$GH_REPO" --signer-workflow "$signer" --source-digest "$SOURCE_SHA"
+          gh attestation verify "oci://$IMAGE@$IMAGE_DIGEST" --repo "$GH_REPO" --signer-workflow "$signer" --source-digest "$SOURCE_SHA" \
+            --predicate-type https://spdx.dev/Document/v2.3
+          gh attestation verify "$RELEASE_DIR/SHA256SUMS" --repo "$GH_REPO" --signer-workflow "$signer" --source-digest "$SOURCE_SHA"
+          bash tools/release/publish_image.sh promote
+
+      - name: Publish release contract
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # shellcheck disable=SC2016
+          printf 'Engine for Linux amd64.\n\nOCI image: `%s@%s`\n\nSource: `%s`\n\nQualification: %s/actions/runs/%s\n' \
+            "$IMAGE" "$IMAGE_DIGEST" "$SOURCE_SHA" "$GITHUB_SERVER_URL/$GH_REPO" "$QUALIFICATION_RUN" > "$RUNNER_TEMP/notes.md"
+          cd "$RELEASE_DIR"
+          gh release create "v$VERSION" --verify-tag --title "dxScale engine v$VERSION" \
+            --notes-file "$RUNNER_TEMP/notes.md" release.json openapi.json migrations.json \
+            manifest-v1.schema.json manifest.oci.json sbom.spdx.json qualified-engine.json engine-compatibility.json SHA256SUMS

@@ -33,6 +33,8 @@ The [one-tool LangGraph fixture](platform/examples/langgraph-agent/README.md) ex
 
 Use the [v1 engine contract](platform/docs/engine-api-v1.md) to register an approved image, submit a run and reopen saved activity from a console or headless client. A running engine serves the OpenAPI document at `/openapi.json`.
 
+See [engine releases](docs/engine-releases.md) for the OCI digest contract, build instructions and upgrade qualification.
+
 ## Source checks
 
 GitHub Actions runs platform tests and validates the console with type checks, tests and a build for pull requests to `main` and pushes to `main`. Build output stays on the runner.

@@ -50,7 +50,13 @@ def test_staged_context_modes_with_private_umask(monkeypatch, tmp_path, name, fi
         for path in destination.rglob("*")
         if path.is_file()
     } - {".dockerignore"}
-    assert staged_files == docker_files
+    # The headless release builder stages its notices after the local context.
+    release_only = (
+        {"release-licenses/LICENSE", "release-licenses/THIRD_PARTY_NOTICES.md"}
+        if name == "platform"
+        else set()
+    )
+    assert docker_files == staged_files | release_only
 
 
 @pytest.fixture

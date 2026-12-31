@@ -20,6 +20,8 @@
 !migrations/script.py.mako
 !migrations/versions/023faa0f1acb_initial_metadata.py
 !pyproject.toml
+!release-licenses/LICENSE
+!release-licenses/THIRD_PARTY_NOTICES.md
 !src/dxscale/__init__.py
 !src/dxscale/agent_runtime/__init__.py
 !src/dxscale/agent_runtime/main.py
