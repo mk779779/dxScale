@@ -1,5 +1,6 @@
 """Offline checks for the managed source layout and saved execution samples."""
 
+import ast
 import json
 import math
 from hashlib import sha256
@@ -13,6 +14,8 @@ from dxscale.contracts.execution import (
     MAX_EVENT_LINE_BYTES,
     MAX_EVENT_STREAM_BYTES,
     MAX_RESULT_BYTES,
+    PLATFORM_EVENT_KEY_PREFIX,
+    ExecutionEvent,
     ExecutionRequest,
     parse_execution_event,
     parse_execution_result,
@@ -25,7 +28,9 @@ from dxscale.contracts.source_build import (
 )
 
 MAX_REQUEST_SAMPLE_BYTES = 8 * 1024 * 1024
-LANGGRAPH_SOURCE_ROOTS = (PurePosixPath("/app"), PurePosixPath("/opt/agent"))
+MAX_STARTER_SOURCE_BYTES = 1024 * 1024
+SELF_HOSTED_SOURCE_ROOT = PurePosixPath("/opt/agent")
+LANGGRAPH_SOURCE_ROOTS = (PurePosixPath("/app"), SELF_HOSTED_SOURCE_ROOT)
 
 
 class CheckError(ValueError):
@@ -80,8 +85,25 @@ def _source_entrypoint(root: Path, args: list[str]) -> None:
     ):
         raise CheckError("request.json entrypoint must name a Python script under /app or /opt/agent")
     source = str(script.relative_to(source_root))
-    if not _file(root, source, entrypoint=True).stat().st_size:
+    path = _file(root, source, entrypoint=True)
+    if not path.stat().st_size:
         raise CheckError(f"request.json entrypoint source ({source}) is empty")
+    if source_root == SELF_HOSTED_SOURCE_ROOT:
+        _check_starter_syntax(path, source)
+
+
+def _check_starter_syntax(path: Path, source: str) -> None:
+    label = f"request.json entrypoint source ({source})"
+    raw = _read(path, MAX_STARTER_SOURCE_BYTES, name=label)
+    try:
+        tree = ast.parse(raw, filename=source, feature_version=(3, 12))
+        compile(tree, source, "exec", dont_inherit=True)
+    except SyntaxError as exc:
+        raise CheckError(f"{label} line {exc.lineno or 1} must use valid Python 3.12 syntax") from None
+    except RecursionError:
+        raise CheckError(f"{label} is too deeply nested to parse") from None
+    if not tree.body:
+        raise CheckError(f"{label} must contain Python source")
 
 
 def _wheelhouse_staged(root: Path) -> bool:
@@ -157,6 +179,7 @@ def _sample_events(samples: Path) -> int:
     if path.stat().st_size > MAX_EVENT_STREAM_BYTES:
         raise CheckError(f"events.jsonl exceeds {MAX_EVENT_STREAM_BYTES} bytes")
     count = 0
+    events: dict[str, ExecutionEvent] = {}
     with path.open("rb") as stream:
         for line in iter(lambda: stream.readline(MAX_EVENT_LINE_BYTES + 1), b""):
             count += 1
@@ -166,12 +189,16 @@ def _sample_events(samples: Path) -> int:
             if not line.endswith(b"\n"):
                 raise CheckError(f"{label} must end with a newline")
             try:
-                parse_execution_event(line)
+                event = parse_execution_event(line)
             except ValidationError as exc:
                 raise _validation_error(label, exc) from None
             except ValueError:
                 raise CheckError(f"{label} schema_version must be 1") from None
             _decode_json(line, label)
+            if event.event_key.startswith(PLATFORM_EVENT_KEY_PREFIX):
+                raise CheckError(f"{label} event_key must not start with reserved prefix platform:")
+            if events.setdefault(event.event_key, event) != event:
+                raise CheckError(f"{label} reuses an event_key with different content")
     return count
 
 

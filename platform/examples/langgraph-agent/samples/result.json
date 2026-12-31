@@ -1,0 +1,5 @@
+{
+  "status": "completed",
+  "cost_usd": 0,
+  "result": {"value": 42, "tool": "add_numbers"}
+}

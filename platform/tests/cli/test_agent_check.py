@@ -59,15 +59,18 @@ def test_synthetic_inputs_pass_offline(project, monkeypatch):
     }
 
 
-def test_self_hosted_example_accepts_its_documented_entrypoint(project):
-    example = Path(__file__).resolve().parents[2] / "examples" / "langgraph-agent"
-    samples = project / "samples"
-    request_path = samples / "request.json"
+@pytest.fixture
+def self_hosted_project(project):
+    request_path = project / "samples" / "request.json"
     request = json.loads(request_path.read_bytes())
     request["entrypoint"] = ["python", "/opt/agent/agent.py"]
     request_path.write_text(json.dumps(request))
+    return project
 
-    result = check(example, samples=samples)
+
+def test_self_hosted_example_accepts_its_documented_entrypoint(self_hosted_project):
+    example = Path(__file__).resolve().parents[2] / "examples" / "langgraph-agent"
+    result = check(example, samples=self_hosted_project / "samples")
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout)["lock_digest"] == (
         "sha256:" + sha256((example / "requirements.txt").read_bytes()).hexdigest()
@@ -157,3 +160,62 @@ def test_empty_event_stream_is_valid(project):
     result = check(project)
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout)["events_checked"] == 0
+
+
+@pytest.mark.parametrize("source", ["def broken(\n", "return 1\n"])
+def test_self_hosted_entrypoint_source_has_actionable_syntax_error(self_hosted_project, source):
+    (self_hosted_project / "agent.py").write_text(source)
+    result = check(self_hosted_project)
+
+    assert result.exit_code == 2
+    assert "entrypoint source (agent.py) line 1 must use valid Python 3.12 syntax" in result.stderr
+    assert source.strip() not in result.stderr
+
+
+def test_self_hosted_entrypoint_source_is_not_executed(self_hosted_project):
+    (self_hosted_project / "agent.py").write_text("raise RuntimeError('agent source must not be run')\n")
+    result = check(self_hosted_project)
+
+    assert result.exit_code == 0, result.output
+
+
+def test_reserved_platform_event_key_is_rejected(project):
+    (project / "samples" / "events.jsonl").write_text(
+        '{"event_key":"platform:running","type":"tool.completed"}\n'
+    )
+
+    result = check(project)
+
+    assert result.exit_code == 2
+    assert "events.jsonl line 1 event_key must not start with reserved prefix platform:" in result.stderr
+
+
+def test_identical_event_content_can_replay_but_conflicting_reuse_fails(project):
+    events = project / "samples" / "events.jsonl"
+    events.write_text(
+        '{"event_key":"event-1","type":"tool.completed","payload":{"a":1,"b":2}}\n'
+        '{"type":"tool.completed","event_key":"event-1","payload":{"b":2,"a":1},"schema_version":1}\n'
+    )
+
+    result = check(project)
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["events_checked"] == 2
+
+    with events.open("a") as stream:
+        stream.write('{"event_key":"event-1","type":"tool.completed","payload":{"a":3}}\n')
+
+    result = check(project)
+
+    assert result.exit_code == 2
+    assert "events.jsonl line 3 reuses an event_key with different content" in result.stderr
+
+
+def test_checker_modules_are_in_both_platform_build_allowlists():
+    platform = Path(__file__).resolve().parents[2]
+    docker_context = (platform / ".dockerignore").read_text().splitlines()
+    manifest = json.loads((platform.parent / "tools" / "build-contexts.json").read_text())
+    staged_files = manifest["platform"]["files"]
+    for module in ("src/dxscale/cli/agent_check.py", "src/dxscale/contracts/source_build.py"):
+        assert module in staged_files
+        assert f"!{module}" in docker_context
