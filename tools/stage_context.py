@@ -8,6 +8,9 @@ import subprocess
 import sys
 
 
+ROOT = Path(__file__).resolve().parents[1]
+
+
 def checked_path(value):
     parts = value.split("/")
     if any(part in ("", ".", "..") or part.casefold() == ".git" for part in parts):
@@ -17,15 +20,18 @@ def checked_path(value):
     return PurePosixPath(value)
 
 
-def stage(name, destination):
-    root = Path(__file__).resolve().parents[1]
+def git(*args):
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update(GIT_NO_REPLACE_OBJECTS="1", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    return subprocess.check_output(["git", "-C", ROOT, *args], env=env)
 
-    def git(*args):
-        return subprocess.check_output(["git", "-C", root, *args], env=env)
 
-    revision = git("rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+def head():
+    return git("rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+
+
+def stage(name, destination, *, revision=None):
+    revision = revision or head()
     contexts = json.loads(git("show", f"{revision}:tools/build-contexts.json"))
     selection = contexts[name]
     prefix = checked_path(selection["root"])
@@ -49,9 +55,16 @@ def stage(name, destination):
         )
 
     destination.mkdir(mode=0o700)
+    directories = {destination}
     for path, mode, content in payload.values():
         target = destination.joinpath(*path.parts)
-        target.parent.mkdir(parents=True, exist_ok=True)
+        for parent in reversed(path.parents):
+            directory = destination / parent
+            if directory not in directories:
+                directory.mkdir(mode=0o755)
+                # Docker copies these modes even when the installer uses umask 077.
+                directory.chmod(0o755)
+                directories.add(directory)
         with target.open("xb") as file:
             file.write(content)
         target.chmod(mode)

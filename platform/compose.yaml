@@ -1,21 +1,24 @@
-name: dxscale-source-preview
+name: dxscale-local
 
 x-platform: &platform
-  image: dxscale-platform:source-preview
-  build: '${DXSCALE_PLATFORM_CONTEXT:?Set the staged platform context}'
+  image: &platform-image dxscale-platform:${COMPOSE_PROJECT_NAME:-dxscale-local}
+  pull_policy: never
+  build: &platform-build
+    context: '${DXSCALE_PLATFORM_CONTEXT:?Run tools/install.py}'
+    target: '${DXSCALE_PLATFORM_TARGET:-with_console}'
   restart: unless-stopped
   init: true
   security_opt: [no-new-privileges:true]
   environment: &platform-environment
-    DXSCALE_DATABASE_URL: postgresql+asyncpg://dxscale:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/dxscale
+    DXSCALE_DATABASE_URL: postgresql+asyncpg://dxscale:${POSTGRES_PASSWORD:?Run tools/install.py}@postgres:5432/dxscale
     DXSCALE_TEMPORAL_ADDRESS: temporal:7233
     DXSCALE_TEMPORAL_NAMESPACE: default
     DXSCALE_TEMPORAL_TASK_QUEUE: dxscale-runs-v1
     DXSCALE_APPROVED_AGENT_IMAGES: ${DXSCALE_APPROVED_AGENT_IMAGES:-[]}
     DXSCALE_S3_ENDPOINT_URL: http://minio:9000
-    DXSCALE_S3_PUBLIC_ENDPOINT_URL: ${DXSCALE_S3_PUBLIC_ENDPOINT_URL:-http://localhost:59000}
-    DXSCALE_S3_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-dxscale-local}
-    DXSCALE_S3_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in .env}
+    DXSCALE_S3_PUBLIC_ENDPOINT_URL: http://127.0.0.1:59000
+    DXSCALE_S3_ACCESS_KEY_ID: dxscale-local
+    DXSCALE_S3_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?Run tools/install.py}
     DXSCALE_S3_REGION: us-east-1
     DXSCALE_S3_BUCKET: dxscale-artifacts
   depends_on:
@@ -25,36 +28,34 @@ x-platform: &platform
 
 services:
   postgres:
-    image: postgres:16.10-bookworm
+    image: postgres:16.10-bookworm@sha256:38471f330eb885e04de130b768d6db4e10469e2311879c7e5c699f6d2d8a1c74
     restart: unless-stopped
     environment:
       POSTGRES_USER: dxscale
       POSTGRES_DB: dxscale
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
-    ports: ['127.0.0.1:55433:5432']
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run tools/install.py}
     volumes: [metadata:/var/lib/postgresql/data]
     healthcheck:
-      test: [CMD-SHELL, 'pg_isready -U dxscale -d dxscale']
+      test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U dxscale -d dxscale']
       interval: 5s
       timeout: 5s
       retries: 30
 
   temporal-postgres:
-    image: postgres:16.10-bookworm
+    image: postgres:16.10-bookworm@sha256:38471f330eb885e04de130b768d6db4e10469e2311879c7e5c699f6d2d8a1c74
     restart: unless-stopped
     environment:
       POSTGRES_USER: temporal
-      POSTGRES_PASSWORD: ${TEMPORAL_POSTGRES_PASSWORD:?Set TEMPORAL_POSTGRES_PASSWORD in .env}
+      POSTGRES_PASSWORD: ${TEMPORAL_POSTGRES_PASSWORD:?Run tools/install.py}
     volumes: [temporal-data:/var/lib/postgresql/data]
     healthcheck:
-      test: [CMD-SHELL, 'pg_isready -U temporal -d postgres']
+      test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U temporal -d postgres']
       interval: 5s
       timeout: 5s
       retries: 30
 
   temporal:
-    ports: ['127.0.0.1:57233:7233']
-    image: temporalio/auto-setup:1.29.1
+    image: temporalio/auto-setup:1.29.1@sha256:5b3502a3b685f9eff1b925af90c57c9e3dbeccbef367cc28a2a9712c63379312
     restart: unless-stopped
     depends_on:
       temporal-postgres: {condition: service_healthy}
@@ -62,7 +63,7 @@ services:
       DB: postgres12
       DB_PORT: '5432'
       POSTGRES_USER: temporal
-      POSTGRES_PWD: ${TEMPORAL_POSTGRES_PASSWORD:?Set TEMPORAL_POSTGRES_PASSWORD in .env}
+      POSTGRES_PWD: ${TEMPORAL_POSTGRES_PASSWORD:?Run tools/install.py}
       POSTGRES_SEEDS: temporal-postgres
       TEMPORAL_ADDRESS: temporal:7233
       TEMPORAL_CLI_ADDRESS: temporal:7233
@@ -75,23 +76,24 @@ services:
       retries: 30
 
   minio:
-    image: '${DXSCALE_MINIO_IMAGE:-minio/minio:RELEASE.2025-04-22T22-12-26Z}'
+    image: 'pgsty/silo:RELEASE.2026-12-26T00-00-00Z@sha256:4689ceceda2aa0fd266c3c25036442a5c3af47abff78598a29c6df567c0942b8'
     restart: unless-stopped
     command: [server, /data, --console-address, ':9001']
     environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-dxscale-local}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in .env}
-    ports: ['127.0.0.1:59000:9000', '127.0.0.1:59001:9001']
+      MINIO_ROOT_USER: dxscale-local
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Run tools/install.py}
+    ports: ['127.0.0.1:59000:9000']
     volumes: [objects:/data]
     healthcheck:
-      test: [CMD, curl, -f, http://localhost:9000/minio/health/live]
+      test: [CMD, silo, healthcheck, ready]
       interval: 5s
       timeout: 5s
       retries: 30
 
   bucket-init:
-    image: dxscale-platform:source-preview
-    build: '${DXSCALE_PLATFORM_CONTEXT:?Set the staged platform context}'
+    image: *platform-image
+    build: *platform-build
+    pull_policy: never
     restart: 'no'
     environment: *platform-environment
     depends_on:
@@ -107,8 +109,9 @@ services:
         s.put_bucket_versioning(Bucket='dxscale-artifacts',VersioningConfiguration={'Status':'Enabled'})
 
   migrate:
-    image: dxscale-platform:source-preview
-    build: '${DXSCALE_PLATFORM_CONTEXT:?Set the staged platform context}'
+    image: *platform-image
+    build: *platform-build
+    pull_policy: never
     restart: 'no'
     environment: *platform-environment
     depends_on:
@@ -117,6 +120,9 @@ services:
 
   api:
     <<: *platform
+    environment:
+      <<: *platform-environment
+      DXSCALE_CONSOLE_SAMPLE_IMAGE: "${DXSCALE_CONSOLE_SAMPLE_IMAGE:-}"
     ports: ['127.0.0.1:58000:8000']
     command: [uvicorn, 'dxscale.api.main:app', --host, '0.0.0.0', --port, '8000']
     healthcheck:
@@ -137,23 +143,40 @@ services:
     command: [dxscale-worker]
     environment:
       <<: *platform-environment
-      DXSCALE_WORKSPACE_ROOT: ${DXSCALE_WORKSPACE_ROOT:-/var/lib/dxscale-preview/workspaces}
+      DXSCALE_WORKSPACE_ROOT: ${DXSCALE_WORKSPACE_ROOT:?Run tools/install.py}
       DOCKER_HOST: unix:///var/run/docker.sock
-      DXSCALE_EXECUTION_STATE_ROOT: ${DXSCALE_EXECUTION_STATE_ROOT:-/var/lib/dxscale-preview/execution}
-      DXSCALE_AGENT_NETWORK: ${COMPOSE_PROJECT_NAME:-dxscale-source-preview}-agent
+      DXSCALE_EXECUTION_STATE_ROOT: ${DXSCALE_EXECUTION_STATE_ROOT:?Run tools/install.py}
+      DXSCALE_AGENT_NETWORK: ${COMPOSE_PROJECT_NAME:-dxscale-local}-agent
     volumes:
-      - ${DOCKER_SOCKET_PATH:-/var/run/docker.sock}:/var/run/docker.sock
-      # Same absolute path inside worker and host: sibling containers use HOST paths.
-      - ${DXSCALE_WORKSPACE_ROOT:-/var/lib/dxscale-preview/workspaces}:${DXSCALE_WORKSPACE_ROOT:-/var/lib/dxscale-preview/workspaces}
-      - ${DXSCALE_EXECUTION_STATE_ROOT:-/var/lib/dxscale-preview/execution}:${DXSCALE_EXECUTION_STATE_ROOT:-/var/lib/dxscale-preview/execution}
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+        bind: {create_host_path: false}
+      # The sibling containers mount the same absolute host paths.
+      - type: bind
+        source: ${DXSCALE_WORKSPACE_ROOT:?Run tools/install.py}
+        target: ${DXSCALE_WORKSPACE_ROOT:?Run tools/install.py}
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${DXSCALE_EXECUTION_STATE_ROOT:?Run tools/install.py}
+        target: ${DXSCALE_EXECUTION_STATE_ROOT:?Run tools/install.py}
+        bind: {create_host_path: false}
     networks: [default, agent]
     stop_grace_period: 90s
+
+  sample-registry:
+    image: registry:3.0.0@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e
+    profiles: [sample-registry]
+    restart: unless-stopped
+    ports: ['127.0.0.1:55000:5000']
+    volumes: [samples:/var/lib/registry]
 
 volumes:
   metadata:
   temporal-data:
   objects:
+  samples:
 
 networks:
   agent:
-    name: ${COMPOSE_PROJECT_NAME:-dxscale-source-preview}-agent
+    name: ${COMPOSE_PROJECT_NAME:-dxscale-local}-agent
