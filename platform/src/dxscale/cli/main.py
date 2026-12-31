@@ -1,4 +1,4 @@
-"""dxScale's HTTP-only command line interface."""
+"""dxScale's command line interface."""
 import json
 from contextlib import contextmanager
 from pathlib import Path
@@ -10,10 +10,12 @@ import typer
 import yaml
 from pydantic import ValidationError
 
+from .agent_check import check_agent
 from .client import APIError, Client
 from .manifest import Manifest
 
 app = typer.Typer(no_args_is_help=True, help="Deploy and operate approved dxScale agents.")
+app.command(name="check-agent")(check_agent)
 
 
 @app.callback()
