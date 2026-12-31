@@ -110,6 +110,9 @@ class Connector:
     async def erase_credentials(self, reference):
         self.erased = True
 
+    async def finalize(self, request):
+        pass
+
 
 class Store:
     async def publish(self, reference, result):
