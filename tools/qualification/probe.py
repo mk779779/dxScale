@@ -10,6 +10,7 @@ import signal
 import stat
 import sys
 import time
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -27,6 +28,24 @@ KNOWN_ERRORS = {
     "artifact_unavailable", "execution_protocol_error", "invalid_task", "not_found",
     "process_exit_mismatch", "recovery_required", "tool_execution_failed", "tool_policy",
     "unapproved_image", "version_limit",
+}
+
+
+@dataclass(frozen=True)
+class FixtureCase:
+    tool: str
+    value: int
+    call_id: str
+
+    @property
+    def result(self):
+        return {"tool": self.tool, "value": self.value}
+
+
+DEFAULT_CASE = "sample"
+CASES = {
+    DEFAULT_CASE: FixtureCase("add_numbers", 42, "add-1"),
+    "custom-multiply": FixtureCase("multiply_numbers", 80, "multiply-1"),
 }
 
 
@@ -239,7 +258,7 @@ def wait_for_result(owner, run_id, wait_seconds):
     raise ProbeError("Fixture did not reach a terminal result within --wait-seconds")
 
 
-def event_stream(owner, run_id):
+def event_stream(owner, run_id, case):
     content_type, data = owner.request(
         "GET", f"/v1/runs/{run_id}/events", 200, headers={"Accept": "text/event-stream"},
     )
@@ -265,14 +284,14 @@ def event_stream(owner, run_id):
     )
     tool = events[types.index("tool.completed")]
     require(
-        tool["schema_version"] == 1 and tool["event_key"] == "langgraph:add-1"
-        and tool["payload"] == {"tool": "add_numbers", "call_id": "add-1"},
-        "Expected the LangGraph add_numbers tool event",
+        tool["schema_version"] == 1 and tool["event_key"] == f"langgraph:{case.call_id}"
+        and tool["payload"] == {"tool": case.tool, "call_id": case.call_id},
+        f"Expected the LangGraph {case.tool} tool event",
     )
-    return events
+    return events, tool
 
 
-def saved_report(owner, run_id):
+def saved_report(owner, run_id, case):
     artifacts = owner.json("GET", f"/v1/runs/{run_id}/artifacts")
     reports = [artifact for artifact in artifacts if artifact["filename"] == "report.json"]
     require(len(reports) == 1, "Expected exactly one managed fixture report")
@@ -284,13 +303,13 @@ def saved_report(owner, run_id):
         content_type == "application/octet-stream" and report["media_type"] == "application/json"
         and len(data) == report["size_bytes"]
         and parse_json(data, "managed fixture report")
-        == {"schema_version": 1, "result": {"tool": "add_numbers", "value": 42}},
+        == {"schema_version": 1, "result": case.result},
         "Managed fixture report bytes did not match the saved result",
     )
     return {"id": artifact_id, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
 
 
-def saved_fixture(owner, receipt, wait_seconds):
+def saved_fixture(owner, receipt, wait_seconds, case):
     ids = receipt["ids"]
     run_id = ids["run"]
     run = wait_for_result(owner, run_id, wait_seconds)
@@ -299,8 +318,8 @@ def saved_fixture(owner, receipt, wait_seconds):
     result = run["result"]
     require(
         result["status"] == "completed" and result["cost_usd"] == 0
-        and result["result"] == {"tool": "add_numbers", "value": 42},
-        "Expected a completed LangGraph result of 42 at zero cost",
+        and result["result"] == case.result,
+        f"Expected a completed LangGraph result of {case.value} from {case.tool} at zero cost",
     )
     task = parse_json(detail["task"], "saved fixture task")
     require(task == TASK, "The saved fixture task does not match the synthetic input")
@@ -341,13 +360,17 @@ def saved_fixture(owner, receipt, wait_seconds):
             and versions["next_cursor"] is None,
             "Expected exactly one version for the freshly deployed fixture agent",
         )
-    events = event_stream(owner, run_id)
-    receipt["result"] = {"value": 42, "tool": "add_numbers", "model_cost_usd": 0}
+    events, tool_event = event_stream(owner, run_id, case)
+    receipt["result"] = {**result["result"], "model_cost_usd": result["cost_usd"]}
+    if "fixture_case" in receipt:
+        receipt["tool_event"] = {key: tool_event[key] for key in (
+            "sequence", "schema_version", "type", "event_key", "payload",
+        )}
     receipt["snapshot_sha256"] = fingerprint({
         "run": detail, "version": version, "events": events,
     })
     receipt["checks"].extend(["terminal_fixture_result", "saved_run_and_version", "saved_tool_event"])
-    receipt["report"] = saved_report(owner, run_id)
+    receipt["report"] = saved_report(owner, run_id, case)
     receipt["checks"].append("managed_report_download")
 
 
@@ -371,6 +394,8 @@ def verify_workspace_denial(other, receipt):
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("phase", choices=("api", "console", "after-restart", "after-restore"))
+    parser.add_argument("--case", choices=tuple(CASES), default=DEFAULT_CASE,
+                        help="expected fixture behavior (default: %(default)s)")
     parser.add_argument("--confirm-disposable", action="store_true", required=True,
                         help="confirm this loopback target is a dedicated synthetic installation")
     parser.add_argument("--port", type=int, default=58000)
@@ -382,7 +407,7 @@ def arguments():
     parser.add_argument("--fixture-image", required=True, help="approved immutable image reference")
     parser.add_argument("--receipt", type=Path, required=True, help="new file in an owner-only directory")
     parser.add_argument("--wait-seconds", type=int, default=150)
-    parser.add_argument("--run-id", help="ID copied from the signed-in console after launching the fixture")
+    parser.add_argument("--run-id", help="saved fixture run ID inspected in the signed-in console")
     parser.add_argument("--baseline", type=Path, help="passed api or console receipt")
     parser.add_argument("--operator-evidence-sha256", help="SHA-256 of the separate operator recovery log")
     args = parser.parse_args()
@@ -433,6 +458,8 @@ def execute(args, receipt):
             and baseline.get("workspaces") == receipt["workspaces"],
             "Baseline must pass on the same workspace pair",
         )
+        require(baseline.get("fixture_case", DEFAULT_CASE) == args.case,
+                "Recovery fixture case must match the baseline")
         candidate = receipt["candidate"]
         baseline_candidate = baseline.get("candidate")
         require(
@@ -463,7 +490,7 @@ def execute(args, receipt):
         launch(owner, args.fixture_image, receipt)
     elif args.phase == "console":
         receipt["ids"]["run"] = args.run_id
-    saved_fixture(owner, receipt, args.wait_seconds)
+    saved_fixture(owner, receipt, args.wait_seconds, CASES[args.case])
     verify_workspace_denial(other, receipt)
     if baseline is not None:
         require(baseline.get("snapshot_sha256") == receipt["snapshot_sha256"],
@@ -487,6 +514,8 @@ def main():
         "checks": [],
         "ids": {},
     }
+    if args.case != DEFAULT_CASE:
+        receipt["fixture_case"] = args.case
     try:
         with open_receipt(args.receipt) as output:
             try:

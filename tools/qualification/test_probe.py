@@ -27,13 +27,14 @@ AGENT_PATH = f"/v1/agents/{AGENT}"
 SESSION_PATH = f"/v1/sessions/{SESSION}"
 REPORT_PATH = f"{DETAIL_PATH}/artifacts/{ARTIFACT}/download"
 FIXTURE_RESULT = {"tool": "add_numbers", "value": 42}
+CUSTOM_RESULT = {"tool": "multiply_numbers", "value": 80}
 
 
-def events():
+def events(tool="add_numbers", call_id="add-1"):
     records = [
         ("platform:queued", "run.queued", {}),
         ("platform:running", "run.running", {}),
-        ("langgraph:add-1", "tool.completed", {"tool": "add_numbers", "call_id": "add-1"}),
+        (f"langgraph:{call_id}", "tool.completed", {"tool": tool, "call_id": call_id}),
         ("platform:terminal", "run.completed", {"cost_usd": 0, "error_code": None}),
     ]
     data = []
@@ -52,6 +53,8 @@ class ProbeTest(unittest.TestCase):
         self.owner_file = self.bootstrap("owner", OWNER, OWNER_TOKEN)
         self.other_file = self.bootstrap("other", OTHER, OTHER_TOKEN)
         self.mutations = []
+        self.result = FIXTURE_RESULT
+        self.events = events()
         self.report = json.dumps({"schema_version": 1, "result": FIXTURE_RESULT}).encode()
         self.leak = False
         self.run_count = 1
@@ -65,7 +68,7 @@ class ProbeTest(unittest.TestCase):
     def request(self, api, method, path, expected, **kwargs):
         status = 200
         run = {"id": RUN, "session_id": SESSION, "agent_version_id": VERSION, "status": "completed",
-               "result": {"status": "completed", "cost_usd": 0, "result": FIXTURE_RESULT}}
+               "result": {"status": "completed", "cost_usd": 0, "result": self.result}}
         result = None
         if path == "/healthz" and api.token is None:
             result = {"status": "ok"}
@@ -127,7 +130,7 @@ class ProbeTest(unittest.TestCase):
                           "next_cursor": None}
             elif path == f"{RUN_PATH}/events":
                 self.assertEqual(expected, 200)
-                return "text/event-stream", events()
+                return "text/event-stream", self.events
             elif path == f"{RUN_PATH}/artifacts":
                 result = [{"id": ARTIFACT, "filename": "report.json", "media_type": "application/json",
                            "size_bytes": len(self.report)}]
@@ -170,6 +173,7 @@ class ProbeTest(unittest.TestCase):
         self.assertEqual(status, 0, receipt)
         self.assertEqual(receipt["ids"], {"agent": AGENT, "version": VERSION, "session": SESSION, "run": RUN})
         self.assertEqual(receipt["report"]["id"], ARTIFACT)
+        self.assertNotIn("fixture_case", receipt)
         self.assertIn("second_workspace_denial", receipt["checks"])
         self.assertIn("mutable_image_denial", receipt["checks"])
         self.assertIn("unapproved_image_denial", receipt["checks"])
@@ -179,6 +183,52 @@ class ProbeTest(unittest.TestCase):
         self.assertEqual(self.mutations[-3], self.mutations[-2])
         self.assertEqual(self.mutations[-2][1]["headers"], self.mutations[-1][1]["headers"])
         self.assertEqual(json.loads(self.mutations[-2][1]["body"]["task"]), {"a": 2, "b": 40})
+
+    def test_custom_case_reopens_same_tool_result_and_run_after_restart(self):
+        self.result = CUSTOM_RESULT
+        self.events = events("multiply_numbers", "multiply-1")
+        self.report = json.dumps({"schema_version": 1, "result": CUSTOM_RESULT}).encode()
+        case = ("--case", "custom-multiply")
+        status, api = self.cli("custom-api", "api", *case)
+        self.assertEqual(status, 0, api)
+        self.assertEqual(api["ids"]["run"], RUN)
+        self.assertEqual(api["fixture_case"], "custom-multiply")
+        self.assertEqual(api["result"], {**CUSTOM_RESULT, "model_cost_usd": 0})
+        self.assertEqual(api["tool_event"], {
+            "type": "tool.completed", "schema_version": 1, "sequence": 3,
+            "event_key": "langgraph:multiply-1",
+            "payload": {"tool": "multiply_numbers", "call_id": "multiply-1"},
+        })
+        self.mutations.clear()
+        status, console = self.cli("custom-console", "console", *case, "--run-id", api["ids"]["run"])
+        self.assertEqual(status, 0, console)
+        recovery = ("--baseline", str(self.root / "custom-console.json"),
+                    "--operator-evidence-sha256", "a" * 64)
+        status, later = self.cli("custom-restart", "after-restart", *case, *recovery)
+        self.assertEqual(status, 0, later)
+        for key in ("ids", "result", "tool_event", "report", "snapshot_sha256"):
+            self.assertEqual(later[key], console[key])
+        self.assertEqual(api["snapshot_sha256"], later["snapshot_sha256"])
+        self.assertEqual(self.mutations, [])
+        with patch.object(self, "request", side_effect=AssertionError("request unexpectedly made")):
+            status, wrong_case = self.cli("wrong-case", "after-restart", *recovery)
+        self.assertEqual(status, 1, wrong_case)
+        self.assertIn("Recovery fixture case", wrong_case["failure"])
+
+    def test_custom_case_requires_changed_nested_event_and_report(self):
+        self.result = CUSTOM_RESULT
+        case = ("--case", "custom-multiply", "--run-id", RUN)
+        self.events = events("multiply_numbers", "multiply-1").replace(
+            b'"payload": {"tool": "multiply_numbers", "call_id": "multiply-1"}',
+            b'"tool": "multiply_numbers", "call_id": "multiply-1", "payload": {}',
+        )
+        status, event = self.cli("wrong-event", "console", *case)
+        self.assertEqual(status, 1, event)
+        self.assertIn("Expected the LangGraph multiply_numbers tool event", event["failure"])
+        self.events = events("multiply_numbers", "multiply-1")
+        status, report = self.cli("wrong-report", "console", *case)
+        self.assertEqual(status, 1, report)
+        self.assertIn("Managed fixture report bytes did not match", report["failure"])
 
     def test_console_and_recovery_readbacks_detect_report_byte_changes(self):
         status, before = self.cli("console", "console", "--run-id", RUN)

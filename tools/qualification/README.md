@@ -52,10 +52,10 @@ start_sample
 install_dxscale probe
 install_dxscale ps
 
-project=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["project"])' \
+compose_project=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["project"])' \
   "$state/credentials/installation.json")
 api_container() {
-  dock ps --no-trunc --quiet --filter "label=com.docker.compose.project=$project" \
+  dock ps --no-trunc --quiet --filter "label=com.docker.compose.project=$compose_project" \
     --filter label=com.docker.compose.service=api
 }
 api_image_id() {
@@ -195,6 +195,73 @@ candidate identifiers, timestamps, results and content hashes. Keep them
 private, and share redacted evidence. A failed probe exits nonzero and retains
 its completed checks and known IDs. Read its receipt before retrying a mutating
 API phase and use a new receipt path for each attempt.
+
+## Qualify an authored agent and reopen its saved run
+
+Follow [the LangGraph authoring guide](../../platform/examples/langgraph-agent/README.md)
+through offline checking, committing the multiplication edit in the copied
+project, building and pushing the image, and starting the worker. Keep the
+candidate platform commit and the edited starter commit separate in the
+evidence. Set `image` to the pushed manifest digest reference. Use a dedicated
+installation and the exact same `start_worker` function on both starts. The
+console can inspect custom runs with the built-in sample unconfigured.
+
+Reuse the setup from **Fresh boot and provenance** beginning at
+`compose_project=$(...)` to capture the API image ID and bootstrap the second
+workspace. Use the authoring guide's existing `state`, `dock`, and
+`install_dxscale` definitions. From the candidate platform checkout, set:
+
+```sh
+qualification_dir=$work
+source_sha=$(git rev-parse HEAD)
+fixture_source_sha=$(git -C "$project" rev-parse HEAD)
+```
+
+Define `qualification_probe` as above. To qualify the approved-image API and
+record the saved run UUID, run:
+
+```sh
+qualification_probe api --case custom-multiply --receipt "$qualification_dir/custom-api.json"
+custom_run_id=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["ids"]["run"])' \
+  "$qualification_dir/custom-api.json")
+```
+
+If you already used the guide's CLI to deploy and invoke the custom image, you
+can use that run's UUID as `custom_run_id` and begin with the console readback.
+Use the same `{"a": 2, "b": 40}` task, the approved digest, and a fresh session
+with one run. The `api` phase additionally exercises policy denials and replay.
+
+1. In the browser, open `http://127.0.0.1:58000/console/#runs/<custom_run_id>`
+   and connect using the owner tenant API key. Confirm **Run details** shows
+   the same UUID, **Completed** and cost `$0`. In **Output**, check the nested
+   `result` object for `{"tool":"multiply_numbers","value":80}`.
+2. In **Events**, check the `tool.completed` row for payload
+   `{"tool":"multiply_numbers","call_id":"multiply-1"}`. Record the
+   observed UUID, output and event without recording the key. The API probe
+   also checks the event key `langgraph:multiply-1` and the managed
+   `report.json` contents.
+3. Record the browser observations and capture a baseline from the same run.
+
+```sh
+qualification_probe console --case custom-multiply --run-id "$custom_run_id" \
+  --receipt "$qualification_dir/custom-console.json"
+```
+
+Drain runs, then run `install_dxscale down`, `start_worker` and
+`install_dxscale probe`. Open the same run URL in a fresh browser context and
+repeat the owner check for UUID, cost, output and tool event. Record source and
+restarted container and volume identities and the browser observations in
+`$qualification_dir/restart.log`. A restart readback retrieves the existing
+run, including its version, event history and report bytes.
+
+```sh
+test "$(api_image_id)" = "$platform_image_id"
+restart_log_sha=$(sha256sum "$qualification_dir/restart.log" | cut -d ' ' -f 1)
+qualification_probe after-restart --case custom-multiply \
+  --baseline "$qualification_dir/custom-console.json" \
+  --operator-evidence-sha256 "$restart_log_sha" \
+  --receipt "$qualification_dir/custom-after-restart.json"
+```
 
 ## Offline harness checks
 
