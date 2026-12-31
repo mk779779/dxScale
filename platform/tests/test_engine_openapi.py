@@ -33,6 +33,8 @@ async def spec():
     ("get", "/v1/runs/{run_id}/artifacts", 200, "application/json"),
     ("get", "/v1/runs/{run_id}/artifacts/{artifact_id}", 307, None),
     ("get", "/v1/console/overview", 200, "application/json"),
+    ("get", "/v1/console/samples", 200, "application/json"),
+    ("post", "/v1/console/samples/{sample_id}/deploy", 200, "application/json"),
     ("get", "/v1/console/runs/{run_id}", 200, "application/json"),
     ("get", "/v1/console/runs/{run_id}/artifacts/{artifact_id}/download", 200,
      "application/octet-stream"),
@@ -86,6 +88,22 @@ def test_run_admission_documents_retry_and_workspace_errors(spec):
     assert {"error", "detail"} == {
         field for schema in errors for field in component(spec, schema)["required"]
     }
+
+
+@pytest.mark.parametrize(("method", "path", "required"), [
+    ("get", "/v1/console/samples", True),
+    ("post", "/v1/console/samples/{sample_id}/deploy", True),
+    ("post", "/v1/sessions", False),
+    ("post", "/v1/sessions/{session_id}/runs", False),
+])
+def test_expected_workspace_header_is_required_only_for_sample_routes(spec, method, path, required):
+    operation = spec["paths"][path][method]
+    header = next(
+        parameter for parameter in operation["parameters"]
+        if parameter["in"] == "header" and parameter["name"] == "X-DxScale-Expected-Workspace"
+    )
+    assert header["required"] is required
+    assert "409" in operation["responses"]
 
 
 def test_saved_run_keeps_core_fields_and_console_extension(spec):

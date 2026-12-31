@@ -8,8 +8,8 @@ Send `Authorization: Bearer <workspace-api-key>` over a trusted local connection
 
 | Roles | Operations |
 | --- | --- |
-| `viewer`, `runner`, `deployer`, `admin` | Read agents, versions, sessions, runs, events and artifacts. |
-| `deployer`, `admin` | Register agents and publish versions. |
+| `viewer`, `runner`, `deployer`, `admin` | Read agents, versions, sessions, runs, events, artifacts and the sample catalog. |
+| `deployer`, `admin` | Register agents, publish versions and deploy the configured sample. |
 | `runner`, `admin` | Create sessions, submit runs and request cancellation. |
 
 The bundled browser console also supports an optional loopback owner session. An operator configures the exact loopback origin and a server-side workspace admin credential file. `POST /v1/console/session` from that origin returns `{"mode":"local_admin"}` and an HttpOnly, SameSite=Strict cookie. It is scoped to the configured admin's workspace and the console's lifecycle routes. Keep requests same-origin and reopen the cookie session on expiration or API process restart. An explicit Authorization header takes precedence. Use bearer keys for service integrations.
@@ -24,13 +24,28 @@ The bundled browser console also supports an optional loopback owner session. An
 | `POST /v1/sessions/{session_id}/runs` | JSON `agent_version_id`, `task` and optional `limits`. Send a nonblank `Idempotency-Key` of 1–200 characters. | **202** with the current run projection, including the stable `run_id` and `events_url`. |
 | `POST /v1/runs/{run_id}/cancel` | No request body is required. | **202** with the current run projection. Poll for terminal status after cancellation is requested. |
 
-Use the full OCI reference with an `@sha256:` digest. The engine checks this exact reference against the operator's configured allowlist when publishing a version. `entrypoint` is an argument array. Requested tools must fit workspace policy, and run limits must fit the published version's ceilings. Choose the image's reviewed entrypoint, tools and limits when registering the sample.
+Use the full OCI reference with an `@sha256:` digest. The engine checks this exact reference against the operator's configured allowlist when publishing a version. `entrypoint` is an argument array. Requested tools must fit workspace policy, and run limits must fit the published version's ceilings.
 
 Save the returned version ID. The first admitted run pins the session to that version, even if execution later fails or is cancelled. Each run keeps the version ID and its immutable image and execution configuration. Publishing another version leaves the existing session pinned. Use a new session for a different version.
 
 Run submission is the idempotent create operation. Keep the original key and request across network timeouts. The key is workspace-wide and an exact retry compares the session, version, task and normalized limits, including defaults. An exact retry returns the existing run's **current** projection with 202 even after it reaches a terminal state. A different normalized request with the same key returns 409. When a workspace has already used the key, that conflict is evaluated before resolving the newly supplied session or version. Independent workspaces can use the same key. For an interrupted deploy, reuse the saved agent ID or find it through agent history before publishing a version.
 
 An attempt to create an agent with an existing name can surface an internal server error. After an ambiguous create response, look up the agent by name before creating it again.
+
+## Deploy the configured sample
+
+Set `DXSCALE_CONSOLE_SAMPLE_IMAGE` on the API to the published LangGraph sample image's full digest-pinned reference. Add the same reference to `DXSCALE_APPROVED_AGENT_IMAGES` on both the API and the worker. The console uses the configured image, public example entrypoint and fixed execution limits. The sample needs no model-provider key.
+
+For both sample routes, send `X-DxScale-Expected-Workspace` with the `tenant.id` from `GET /v1/console/overview`. Send the header on `POST /v1/sessions` and `POST /v1/sessions/{session_id}/runs` when issuing a request from the same console workspace. The header is optional on those two existing routes. Authentication supplies the actual workspace. A discrepancy returns 409 `workspace_mismatch` before the operation runs. Reopen the console workspace before retrying a stale action.
+
+| Method and path | Result |
+| --- | --- |
+| `GET /v1/console/samples` | **200** with `items`. The approved configured item includes `id`, `name`, `description`, `example_task`, `limits`, `agent_id` and `agent_version_id`. The last two fields are null until the current reference is deployed in this workspace. If configuration is absent or unapproved, `items` is empty. |
+| `POST /v1/console/samples/langgraph/deploy` | Send JSON `{}`. **200** with `agent_id` and `agent_version_id` on initial deployment and repeat calls. Unknown or unconfigured samples return 404. An invalid or unapproved configured reference returns 422 `unapproved_image`. |
+
+The deployed agent uses the name `langgraph-sample`. If that name belongs to an existing workspace agent, deployment returns 409 `sample_name_conflict`. Once deployed, the engine owns the name for that workspace's sample record. Repeating deployment for the same exact approved image reference returns the same IDs. Changing the configured reference creates a new immutable version under the same agent. Existing runs keep their recorded versions.
+
+Use the returned `agent_version_id` with the catalog item's `example_task` and `limits` in the ordinary run submission flow. The example task is the JSON text `{"a":2,"b":40}`.
 
 ## Read saved activity
 
@@ -63,7 +78,7 @@ Service errors use `{"error":{"code":"…","message":"…"}}`. Use the code for 
 | **401** | `unauthorized` or `invalid_credentials` with `WWW-Authenticate: Bearer` for bearer authentication. The optional loopback session can return `console_session_expired`. |
 | **403** | `forbidden` for role denial, `tool_policy` for workspace tool denial, `artifact_scope` for an object outside the run's storage prefix, or `console_origin` for a disallowed console origin. |
 | **404** | `not_found` for a missing or foreign resource. |
-| **409** | `idempotency_conflict` for a reused key with a different request, `session_version_conflict` for a different version on a pinned session, and `session_busy` for an active run on that session. |
+| **409** | `idempotency_conflict` for a reused key with a different request, `session_version_conflict` for a different version on a pinned session, `session_busy` for an active run on that session, `workspace_mismatch` if an expected workspace differs from the authenticated workspace, or `sample_name_conflict` for a collision with the sample's agent name. |
 | **413** | `artifact_too_large` for the same-origin download. |
 | **422** | Request validation or a service code such as `unapproved_image`, `version_limit`, `invalid_idempotency_key`, `invalid_cursor` or `invalid_event_cursor`. |
 | **429** | `concurrency_limit` or `budget_limit`. Inspect capacity or budget before retrying with the original key. |

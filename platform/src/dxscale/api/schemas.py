@@ -47,6 +47,10 @@ class SessionCreate(Request):
     pass
 
 
+class SampleDeploy(Request):
+    pass
+
+
 class RunCreate(Request):
     agent_version_id: Identifier
     task: str = Field(min_length=1, max_length=1_000_000)
@@ -96,6 +100,25 @@ class SessionView(BaseModel):
     id: str
     agent_version_id: str | None
     run_count: int
+
+
+class SampleDeployment(BaseModel):
+    agent_id: str
+    agent_version_id: str
+
+
+class SampleView(BaseModel):
+    id: str
+    name: str
+    description: str
+    example_task: str
+    limits: ExecutionLimits
+    agent_id: str | None
+    agent_version_id: str | None
+
+
+class SampleCatalog(BaseModel):
+    items: list[SampleView]
 
 
 class RunView(BaseModel):

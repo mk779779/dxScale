@@ -5,7 +5,7 @@ import unicodedata
 from typing import Annotated
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Header, Query
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
@@ -18,11 +18,14 @@ from dxscale.api.schemas import (
     Page,
     RunState,
     RunSummary,
+    SampleCatalog,
+    SampleDeploy,
+    SampleDeployment,
     SessionView,
     VersionView,
     bearer_errors,
 )
-from dxscale.services import auth, console
+from dxscale.services import auth, console, registry
 from dxscale.services.errors import ServiceError
 
 Limit = Annotated[int, Query(ge=1, le=100)]
@@ -31,6 +34,17 @@ Cursor = Annotated[str | None, Query(
     description="Pass next_cursor from the previous page in the same filtered collection.",
 )]
 ResourceID = Annotated[str | None, Query(min_length=1, max_length=36)]
+workspace_header = Header(
+    alias="X-DxScale-Expected-Workspace", min_length=1, max_length=36,
+    description="Workspace ID from the console overview. Authentication establishes the actual scope.",
+)
+ExpectedWorkspace = Annotated[str, workspace_header]
+OptionalExpectedWorkspace = Annotated[str | None, workspace_header]
+
+
+def require_workspace(principal: auth.Principal, expected: str | None) -> None:
+    if expected is not None and expected != principal.tenant_id:
+        raise ServiceError(409, "workspace_mismatch", "The active workspace has changed")
 
 
 def _attachment(filename):
@@ -64,9 +78,34 @@ class PrivateRoute(APIRoute):
         return private
 
 
-def create_router(read_dependency):
+def create_router(read_dependency, deploy_dependency):
     router = APIRouter(route_class=PrivateRoute, tags=["Console"])
     principal_dependency = Depends(read_dependency)
+    deployment_dependency = Depends(deploy_dependency)
+
+    @router.get("/v1/console/samples", responses={
+        200: {"model": SampleCatalog}, **bearer_errors(409, 422),
+    })
+    async def samples(
+        expected_workspace: ExpectedWorkspace,
+        principal: auth.Principal = principal_dependency,
+    ):
+        """List configured approved samples in the active workspace."""
+        require_workspace(principal, expected_workspace)
+        return await registry.list_samples(principal.tenant_id)
+
+    @router.post("/v1/console/samples/{sample_id}/deploy", responses={
+        200: {"model": SampleDeployment}, **bearer_errors(404, 409, 422),
+    })
+    async def deploy_sample(
+        sample_id: str,
+        _body: SampleDeploy,
+        expected_workspace: ExpectedWorkspace,
+        principal: auth.Principal = deployment_dependency,
+    ):
+        """Deploy or reuse the current approved sample version. Requires deployer or admin."""
+        require_workspace(principal, expected_workspace)
+        return await registry.deploy_sample(principal.tenant_id, sample_id)
 
     @router.get("/v1/console/overview", responses={
         200: {"model": ConsoleOverview}, **bearer_errors(),

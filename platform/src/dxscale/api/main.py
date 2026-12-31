@@ -10,6 +10,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from dxscale.api.browser_session import LocalAdminSession
 from dxscale.api.browser_session import router as browser_session_router
+from dxscale.api.console import OptionalExpectedWorkspace, require_workspace
 from dxscale.api.console import create_router as create_console_router
 from dxscale.api.console_static import install_console
 from dxscale.api.keys import router as keys_router
@@ -77,7 +78,7 @@ async def health():
 
 @app.post("/v1/agents", status_code=201, responses={
     201: {"model": AgentCreated},
-    **bearer_errors(422),
+    **bearer_errors(409, 422),
 })
 async def create_agent(body: AgentCreate, principal: Annotated[auth.Principal, Depends(deploy)]):
     """Register an agent. Requires deployer or admin."""
@@ -97,10 +98,15 @@ async def publish_version(agent_id: str, body: VersionCreate, principal: Annotat
 
 @app.post("/v1/sessions", status_code=201, responses={
     201: {"model": SessionCreated},
-    **bearer_errors(422),
+    **bearer_errors(409, 422),
 })
-async def create_session(body: SessionCreate, principal: Annotated[auth.Principal, Depends(execute)]):
+async def create_session(
+    body: SessionCreate,
+    principal: Annotated[auth.Principal, Depends(execute)],
+    expected_workspace: OptionalExpectedWorkspace = None,
+):
     """Create an unpinned session. Requires runner or admin."""
+    require_workspace(principal, expected_workspace)
     return await sessions.create_session(principal.tenant_id)
 
 
@@ -115,8 +121,10 @@ async def create_run(
         description="Reuse this workspace-scoped key for retries of the same request.",
     )],
     principal: Annotated[auth.Principal, Depends(execute)],
+    expected_workspace: OptionalExpectedWorkspace = None,
 ):
     """Submit a run or retry admission. Requires runner or admin."""
+    require_workspace(principal, expected_workspace)
     if not idempotency_key.strip():
         raise ServiceError(422, "invalid_idempotency_key", "Idempotency-Key must not be blank")
     result = await runs.create_run(
@@ -231,7 +239,7 @@ app.include_router(operations_router)
 app.include_router(keys_router)
 app.include_router(browser_session_router)
 
-app.include_router(create_console_router(read))
+app.include_router(create_console_router(read, deploy))
 
 
 # Mount after all API routes; an unbuilt console does not block API startup.

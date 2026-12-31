@@ -24,12 +24,13 @@ MAX_AGE = 28800
 _SECRET = secrets.token_bytes(32)
 _ID = r"[A-Za-z0-9_-]{1,128}"
 _READ = re.compile(
-    rf"/v1/(?:console/overview|console/runs/{_ID}(?:/artifacts/{_ID}/download)?|"
+    rf"/v1/(?:console/(?:overview|samples)|console/runs/{_ID}(?:/artifacts/{_ID}/download)?|"
     rf"agents(?:/{_ID}(?:/versions)?)?|sessions(?:/{_ID})?|"
     rf"runs(?:/{_ID}(?:/events|/artifacts)?)?)"
 )
 _WRITE = re.compile(
-    rf"/v1/(?:agents(?:/{_ID}/versions)?|sessions(?:/{_ID}/runs)?|runs/{_ID}/cancel)"
+    rf"/v1/(?:agents(?:/{_ID}/versions)?|sessions(?:/{_ID}/runs)?|"
+    rf"runs/{_ID}/cancel|console/samples/{_ID}/deploy)"
 )
 
 
