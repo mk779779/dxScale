@@ -1,0 +1,1 @@
+{"schema_version":1,"event_key":"mastra:reverse-1","type":"tool.completed","payload":{"tool":"reverse_text","call_id":"reverse-1"}}

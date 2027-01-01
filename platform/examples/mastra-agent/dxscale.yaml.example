@@ -1,0 +1,5 @@
+schema_version: 1
+name: mastra-reverse-text
+description: A provider-free Mastra agent that reverses text.
+image: example.invalid/mastra-reverse-text@sha256:1111111111111111111111111111111111111111111111111111111111111111
+entrypoint: [node, /opt/agent/dist/main.js]

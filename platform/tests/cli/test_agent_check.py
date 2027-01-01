@@ -1,4 +1,5 @@
 import json
+import shutil
 import socket
 import subprocess
 from hashlib import sha256
@@ -40,7 +41,8 @@ def check(project: Path, *options: str, samples: Path | None = None):
     ])
 
 
-def test_synthetic_inputs_pass_offline(project, monkeypatch):
+@pytest.fixture
+def offline_cli(monkeypatch):
     def unexpected_call(*_args, **_kwargs):
         pytest.fail("contract check must not use network or launch a process")
 
@@ -48,6 +50,9 @@ def test_synthetic_inputs_pass_offline(project, monkeypatch):
     monkeypatch.setattr(socket.socket, "connect_ex", unexpected_call)
     monkeypatch.setattr(subprocess, "Popen", unexpected_call)
     monkeypatch.delenv("DXSCALE_API_KEY", raising=False)
+
+
+def test_synthetic_inputs_pass_offline(project, offline_cli):
     result = check(project)
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout) == {
@@ -75,6 +80,97 @@ def test_self_hosted_example_accepts_its_documented_entrypoint(self_hosted_proje
     assert json.loads(result.stdout)["lock_digest"] == (
         "sha256:" + sha256((example / "requirements.txt").read_bytes()).hexdigest()
     )
+
+
+@pytest.fixture
+def mastra_project(tmp_path):
+    example = Path(__file__).resolve().parents[2] / "examples" / "mastra-agent"
+    return shutil.copytree(
+        example, tmp_path / "mastra-agent", symlinks=True,
+        ignore=shutil.ignore_patterns("node_modules", "dist"),
+    )
+
+
+def test_mastra_starter_passes_before_build_offline(mastra_project, offline_cli):
+    result = check(mastra_project)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == {
+        "status": "passed",
+        "framework": "mastra",
+        "events_checked": 1,
+        "lock_digest": "sha256:" + sha256((mastra_project / "package-lock.json").read_bytes()).hexdigest(),
+    }
+
+
+def test_mastra_entrypoint_source_must_exist(mastra_project):
+    (mastra_project / "src/main.ts").unlink()
+    result = check(mastra_project)
+    assert result.exit_code == 2
+    assert "entrypoint (src/main.ts) is missing" in result.stderr
+
+
+@pytest.mark.parametrize(("name", "diagnostic"), [
+    ("src", "entrypoint (src/main.ts)"),
+    ("package-lock.json", "package-lock.json"),
+])
+def test_mastra_rejects_symlinked_inputs(mastra_project, name, diagnostic):
+    path = mastra_project / name
+    target = path.rename(mastra_project / f"original-{name}")
+    path.symlink_to(target, target_is_directory=target.is_dir())
+    result = check(mastra_project)
+    assert result.exit_code == 2
+    assert f"{diagnostic} must be a regular file without symlinks" in result.stderr
+
+
+def test_mastra_rejects_wrong_compiled_entrypoint(mastra_project):
+    request_path = mastra_project / "samples/request.json"
+    request = json.loads(request_path.read_bytes())
+    request["entrypoint"] = ["node", "/app/dist/main.js"]
+    request_path.write_text(json.dumps(request))
+    result = check(mastra_project)
+    assert result.exit_code == 2
+    assert "Mastra entrypoint must be node /opt/agent/dist/main.js" in result.stderr
+
+
+def test_mastra_fails_when_manifest_and_lock_disagree(mastra_project):
+    package_path = mastra_project / "package.json"
+    package = json.loads(package_path.read_bytes())
+    package["dependencies"]["@mastra/core"] = "0.0.0"
+    package_path.write_text(json.dumps(package))
+    result = check(mastra_project)
+    assert result.exit_code == 2
+    assert "package-lock.json root dependencies must match package.json" in result.stderr
+
+
+def test_mastra_fails_when_resolved_direct_version_disagrees(mastra_project):
+    lock_path = mastra_project / "package-lock.json"
+    lock = json.loads(lock_path.read_bytes())
+    lock["packages"]["node_modules/@mastra/core"]["version"] = "0.0.0"
+    lock_path.write_text(json.dumps(lock))
+    result = check(mastra_project)
+    assert result.exit_code == 2
+    assert "package-lock.json installed versions must match package.json dependencies" in result.stderr
+
+
+def test_mastra_requires_agreeing_node_versions(mastra_project):
+    (mastra_project / ".node-version").write_text("24.0.0\n")
+    result = check(mastra_project)
+    assert result.exit_code == 2
+    assert ".node-version must match package.json engines.node" in result.stderr
+
+
+def test_mastra_rejects_invalid_saved_result(mastra_project):
+    (mastra_project / "samples/result.json").write_text('{"status":"invalid synthetic value"}')
+    result = check(mastra_project)
+    assert result.exit_code == 2
+    assert "result.json field status" in result.stderr
+    assert "invalid synthetic value" not in result.stderr
+
+
+def test_mastra_rejects_langgraph_wheelhouse_option(mastra_project):
+    result = check(mastra_project, "--require-staged-wheels")
+    assert result.exit_code == 2
+    assert "--require-staged-wheels applies only to LangGraph projects" in result.stderr
 
 
 @pytest.mark.parametrize(("entrypoint", "message"), [

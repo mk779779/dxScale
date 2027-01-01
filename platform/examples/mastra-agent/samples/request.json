@@ -1,0 +1,10 @@
+{
+  "tenant_id": "example-tenant",
+  "run_id": "example-violet-run",
+  "session_id": "example-session",
+  "agent_version_id": "example-version",
+  "image": "example.invalid/mastra-reverse-text@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+  "entrypoint": ["node", "/opt/agent/dist/main.js"],
+  "task": "{\"text\":\"violet\"}",
+  "workspace_key": "example-workspace"
+}
