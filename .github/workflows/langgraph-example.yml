@@ -1,0 +1,99 @@
+name: LangGraph example
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/langgraph-example.yml'
+      - 'platform/examples/langgraph-agent/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/langgraph-example.yml'
+      - 'platform/examples/langgraph-agent/**'
+
+permissions:
+  contents: read
+
+jobs:
+  langgraph-offline:
+    name: LangGraph offline runtime
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build and run the pinned example without runtime network access
+        run: |
+          python3 - <<'PYTHON'
+          import hashlib
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+
+          project = Path('platform/examples/langgraph-agent')
+          samples = (project / 'samples').resolve()
+          request_path = samples / 'request.json'
+          request = json.loads(request_path.read_bytes())
+          run_key = hashlib.sha256(request['run_id'].encode('utf-8')).hexdigest()
+          expected_result = {
+              'status': 'completed', 'cost_usd': 0, 'result': {'value': 42, 'tool': 'add_numbers'}
+          }
+          expected_event = {
+              'schema_version': 1, 'event_key': 'langgraph:add-1', 'type': 'tool.completed',
+              'payload': {'tool': 'add_numbers', 'call_id': 'add-1'},
+          }
+
+          def canonical_json(value):
+              return json.dumps(value, sort_keys=True)
+
+          def read_event(data):
+              lines = data.splitlines()
+              if len(lines) != 1 or not data.endswith(b'\n'):
+                  raise SystemExit('Expected exactly one newline-terminated JSONL event')
+              return json.loads(lines[0])
+
+          if canonical_json(json.loads(request['task'])) != canonical_json({'a': 2, 'b': 40}):
+              raise SystemExit('Expected the committed addition request for 2 and 40')
+          result_sample = canonical_json(json.loads((samples / 'result.json').read_bytes()))
+          event_sample = canonical_json(read_event((samples / 'events.jsonl').read_bytes()))
+          expected_samples = canonical_json(expected_result), canonical_json(expected_event)
+          if (result_sample, event_sample) != expected_samples:
+              raise SystemExit('Committed samples did not match the one-tool completion contract')
+
+          image = 'dxscale-langgraph-example:ci'
+          subprocess.run(
+              ['docker', 'build', '--tag', image, str(project)], check=True, timeout=300
+          )
+          with TemporaryDirectory(prefix='langgraph-fixture-', dir=os.environ['RUNNER_TEMP']) as work:
+              workspace = Path(work) / 'workspace'
+              run_dir = workspace / '.dxscale' / 'runs' / run_key
+              run_dir.mkdir(parents=True)
+              # The image's unprivileged user needs write access to this disposable run directory.
+              run_dir.chmod(0o777)
+              command = [
+                  'docker', 'run', '--rm', '--network', 'none',
+                  '--mount', f'type=bind,source={request_path},target=/run/dxscale/request.json,readonly',
+                  '--mount', f'type=bind,source={workspace},target=/workspace',
+                  image,
+              ]
+              subprocess.run(command, check=True, timeout=60)
+              result_path = run_dir / 'result.json'
+              events_path = run_dir / 'events.jsonl'
+              result, events = result_path.read_bytes(), events_path.read_bytes()
+              if canonical_json(json.loads(result)) != result_sample:
+                  raise SystemExit('LangGraph result did not match the committed completion sample')
+              if canonical_json(read_event(events)) != event_sample:
+                  raise SystemExit('LangGraph event did not match the committed tool completion sample')
+
+              retry = subprocess.run(command, timeout=60)
+              if retry.returncode != 2:
+                  raise SystemExit(f'Expected retry exit 2, got {retry.returncode}')
+              if (result_path.read_bytes(), events_path.read_bytes()) != (result, events):
+                  raise SystemExit('Retry changed the persisted result or event bytes')
+              print('Verified one result and one tool.completed event, with byte-identical retry outputs')
+          PYTHON
