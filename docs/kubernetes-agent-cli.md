@@ -105,6 +105,24 @@ The agent details page also offers **Rename agent**, **Deploy version**, and **D
 
 This preview runs reviewed, self-contained Python agents. Tasks are capped at 8 KiB, the Kubernetes termination message holds up to 4 KiB of results and events, and each Job gets at most one CPU and 512 MiB. The operator's Helm value `execution.maxTimeoutSeconds` sets the Job ceiling. It defaults to 120 seconds and accepts values from 1 through 3600. For a longer run, publish a version with a sufficient `limits.timeout_seconds`, request that time with `--timeout-seconds`, and set the cluster ceiling accordingly. Queue time still counts against the run deadline. Inputs and the bounded result are visible to principals with sandbox Job and Pod read access. Use synthetic data for qualification. Engine-granted tools, session history, and general provider access require separate execution support.
 
+## Diagnose a deployment or run
+
+Use a workspace key with read access. Start with an Engine-only check, or supply the expected workspace ID from the console to verify the target. If `dxscale deploy` reports an unapproved image, ask the operator to approve the exact digest printed by `dxscale build`.
+
+```sh
+dxscale diagnose --expected-workspace "$workspace_id"
+dxscale diagnose --expected-workspace "$workspace_id" --run-id "$run_id"
+```
+
+An operator can add an explicit Kubernetes context to check the API, dispatcher, and worker deployments. A sandbox namespace adds image-pull diagnostics for the selected run. Confirm the context and workspace are for the same installation. For these checks, the kubeconfig principal needs read access to the named Engine deployments, and `get` on Jobs and `list` on Pods in the sandbox. The command uses no Kubernetes credentials unless you pass `--context`. It never reads Secret objects or container logs.
+
+```sh
+dxscale diagnose --expected-workspace "$workspace_id" --run-id "$run_id" \
+  --context "$context" --namespace dxscale --release dxscale --sandbox dxscale-sandbox
+```
+
+The JSON contains each check's status and suggested action. A detected failure exits with status 1. Queued and running runs can be healthy. `not_observed` means the Job is absent from the selected sandbox and may not have started yet or may have expired. Use `dxscale status` and `dxscale events` for saved run history.
+
 ## Test with OpenRouter
 
 Use an OpenRouter key you control and an explicit `vendor/model:free` model available to that key. Create a Secret in the dedicated sandbox after its namespace exists. The command reads `OPENROUTER_API_KEY` if present or prompts without echoing the key.

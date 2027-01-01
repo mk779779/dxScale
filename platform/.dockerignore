@@ -40,6 +40,7 @@
 !src/dxscale/cli/__init__.py
 !src/dxscale/cli/agent_check.py
 !src/dxscale/cli/client.py
+!src/dxscale/cli/diagnostics.py
 !src/dxscale/cli/kubernetes.py
 !src/dxscale/cli/main.py
 !src/dxscale/cli/manifest.py

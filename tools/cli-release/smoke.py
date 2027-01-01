@@ -13,11 +13,12 @@ from threading import Thread
 WORKSPACE_KEY = "synthetic-cli-wheel-smoke-key"
 IMAGE = "registry.example.invalid/dxscale/starter@sha256:" + "1" * 64
 REQUESTS = {
+    ("GET", "/v1/console/overview"): {"tenant": {"id": "wheel-smoke-workspace"}},
     ("POST", "/v1/agents"): {"id": "agent-1"},
     ("POST", "/v1/agents/agent-1/versions"): {"id": "version-1", "agent_id": "agent-1"},
     ("POST", "/v1/sessions"): {"id": "session-1"},
     ("POST", "/v1/sessions/session-1/runs"): {"run_id": "run-1"},
-    ("GET", "/v1/runs/run-1"): {"status": "completed", "result": {"value": 42}},
+    ("GET", "/v1/runs/run-1"): {"run_id": "run-1", "status": "completed", "result": {"value": 42}},
 }
 
 
@@ -74,7 +75,13 @@ def smoke(executable: Path) -> None:
             session = json.loads(cli("session"))
             run = json.loads(cli("run", session["id"], version["id"], "--task", '{"a":2,"b":40}'))
             result = json.loads(cli("status", run["run_id"]))
-            assert result == {"status": "completed", "result": {"value": 42}}, result
+            assert result == {"run_id": "run-1", "status": "completed", "result": {"value": 42}}, result
+            diagnostic = json.loads(cli(
+                "diagnose", "--run-id", run["run_id"], "--expected-workspace", "wheel-smoke-workspace",
+            ))
+            assert [(check["check"], check["status"]) for check in diagnostic["checks"]] == [
+                ("engine", "ok"), ("run", "ok"),
+            ], diagnostic
         finally:
             server.shutdown()
             runner.join()
