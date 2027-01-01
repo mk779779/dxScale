@@ -353,7 +353,7 @@ def test_diagnose_unreachable_engine_and_explicit_kubernetes_context(monkeypatch
     assert "credentials" not in result.output
     result = invoke(monkeypatch, lambda _: pytest.fail("invalid options"), ["diagnose", "--sandbox", "agents"])
     assert result.exit_code == 2
-    assert "explicit --context" in result.output
+    assert "Kubernetes checks require" in result.output
     result = invoke(monkeypatch, lambda _: pytest.fail("invalid context"), ["diagnose", "--context", " "])
     assert result.exit_code == 2
     assert "nonempty kubeconfig context" in result.output
