@@ -1,0 +1,26 @@
+[build-system]
+requires = ["hatchling==1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "dxscale-cli"
+version = "0.1.0"
+description = "Command-line client for the self-hosted dxScale Engine"
+requires-python = ">=3.12,<3.15"
+license = "Apache-2.0"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+dependencies = [
+  "httpx>=0.28,<1",
+  "pydantic>=2.7,<3",
+  "pyyaml>=6,<7",
+  "typer>=0.15,<1",
+]
+
+[project.urls]
+Repository = "https://github.com/mk779779/dxScale"
+
+[project.scripts]
+dxscale = "dxscale.cli.main:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["platform/src/dxscale"]
