@@ -81,7 +81,7 @@
     "execution": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["sampleImage", "approvedImages", "imagePullSecrets", "maxTimeoutSeconds"],
+      "required": ["sampleImage", "approvedImages", "imagePullSecrets"],
       "properties": {
         "sampleImage": {
           "anyOf": [{ "const": "" }, { "$ref": "#/definitions/publishedImage" }]

@@ -98,7 +98,7 @@ spec:
             - name: DXSCALE_KUBERNETES_IMAGE_PULL_SECRETS
               value: {{ $.Values.execution.imagePullSecrets | toJson | quote }}
             - name: DXSCALE_KUBERNETES_MAX_TIMEOUT_SECONDS
-              value: {{ $.Values.execution.maxTimeoutSeconds | quote }}
+              value: {{ default 120 $.Values.execution.maxTimeoutSeconds | quote }}
             {{- with $.Values.execution.openRouter }}
             - name: DXSCALE_KUBERNETES_OPENROUTER
               value: {{ toJson . | quote }}

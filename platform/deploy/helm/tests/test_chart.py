@@ -152,10 +152,11 @@ class ChartTest(unittest.TestCase):
         self.assertEqual(env["DXSCALE_EXECUTION_STATE_ROOT"]["value"], "/var/lib/dxscale/execution")
 
     def test_worker_timeout_is_bounded_and_configurable(self):
-        docs = self.render("--set", "execution.maxTimeoutSeconds=600")
-        worker = docs["Deployment", "test-release-worker"]
-        env = env_by_name(worker["spec"]["template"]["spec"]["containers"][0])
-        self.assertEqual(env["DXSCALE_KUBERNETES_MAX_TIMEOUT_SECONDS"]["value"], "600")
+        for value, expected in (("600", "600"), ("null", "120")):
+            docs = self.render("--set-json", f"execution.maxTimeoutSeconds={value}")
+            worker = docs["Deployment", "test-release-worker"]
+            env = env_by_name(worker["spec"]["template"]["spec"]["containers"][0])
+            self.assertEqual(env["DXSCALE_KUBERNETES_MAX_TIMEOUT_SECONDS"]["value"], expected)
         for value in (0, 3601):
             self.assertNotEqual(helm("template", "--set", f"execution.maxTimeoutSeconds={value}").returncode, 0)
 
