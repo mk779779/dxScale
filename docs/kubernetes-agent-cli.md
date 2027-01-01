@@ -58,7 +58,8 @@ resource_id() { python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])'
 version_id=$(dxscale deploy "$deployment" | resource_id)
 session_id=$(dxscale session | resource_id)
 run_id=$(dxscale run "$session_id" "$version_id" --task '{"a":2,"b":40}' \
-  --timeout-seconds 120 --memory-mb 512 --max-cost-usd 0.01 | resource_id)
+  --timeout-seconds 120 --memory-mb 512 --max-cost-usd 0.01 \
+  | python3 -c 'import json, sys; print(json.load(sys.stdin)["run_id"])')
 dxscale events "$run_id"
 dxscale status "$run_id"
 dxscale agents
@@ -66,7 +67,7 @@ dxscale agents
 
 For new versions of the same agent, use `dxscale deploy --agent-id AGENT_ID` with the new manifest and start a new session. In the console at `/console/`, sign in with the same workspace key and look for the agent under **Agents** and the saved run under **Runs**. The starter returns `42` and `tool.completed` on a successful provider-free run.
 
-This preview runs reviewed, self-contained Python agents. Tasks are capped at 8 KiB, the Kubernetes termination message holds up to 4 KiB of results and events, and each Job gets at most two minutes, one CPU and 512 MiB. Inputs and the bounded result are visible to principals with sandbox Job and Pod read access. Use synthetic data for qualification. Engine-granted tools, session history, and general provider access require separate execution support.
+This preview runs reviewed, self-contained Python agents. Tasks are capped at 8 KiB, the Kubernetes termination message holds up to 4 KiB of results and events, and each Job gets at most one CPU and 512 MiB. The operator's Helm value `execution.maxTimeoutSeconds` sets the Job ceiling. It defaults to 120 seconds and accepts values from 1 through 3600. For a longer run, publish a version with a sufficient `limits.timeout_seconds`, request that time with `--timeout-seconds`, and set the cluster ceiling accordingly. Queue time still counts against the run deadline. Inputs and the bounded result are visible to principals with sandbox Job and Pod read access. Use synthetic data for qualification. Engine-granted tools, session history, and general provider access require separate execution support.
 
 ## Test with OpenRouter
 

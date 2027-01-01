@@ -34,6 +34,8 @@ CLAIM_ANNOTATION = "dxscale.io/launch-claim"
 OPENROUTER_LABEL = "dxscale.io/openrouter"
 SAMPLE_CONTAINER = "sample"
 TTL_SECONDS = 600
+DEFAULT_MAX_TIMEOUT_SECONDS = 120
+MAX_TIMEOUT_SECONDS = 3600
 API_LIMIT = 1024 * 1024
 TASK_LIMIT = 8 * 1024
 DNS_NAME = r"^[a-z0-9](?:[-a-z0-9.]{0,251}[a-z0-9])?$"
@@ -111,11 +113,15 @@ class KubernetesConnector(ExecutionState):
         self, state_root: Path, namespace: str, image: str | None, request: KubernetesRequest,
         *, approved_images: list[str] | None = None, image_pull_secrets: list[str] | None = None,
         openrouter: OpenRouterBinding | None = None,
+        max_timeout_seconds: int = DEFAULT_MAX_TIMEOUT_SECONDS,
     ):
         super().__init__(state_root)
         if not re.fullmatch(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?", namespace):
             raise ValueError("invalid_kubernetes_namespace")
+        if not 1 <= max_timeout_seconds <= MAX_TIMEOUT_SECONDS:
+            raise ValueError("invalid_kubernetes_max_timeout_seconds")
         self.namespace = namespace
+        self.max_timeout_seconds = max_timeout_seconds
         adapter = TypeAdapter(PublishedImage)
         self.sample_image = adapter.validate_python(image) if image else None
         self.approved_images = frozenset(adapter.validate_python(item) for item in approved_images or [])
@@ -336,7 +342,7 @@ class KubernetesConnector(ExecutionState):
             now = time.time()
             deadline = min(
                 request.deadline_at.timestamp() if request.deadline_at else math.inf,
-                now + min(request.limits.timeout_seconds, 120),
+                now + min(request.limits.timeout_seconds, self.max_timeout_seconds),
             )
             remaining = math.floor(deadline - now)
             if remaining <= 0:

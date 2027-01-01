@@ -148,7 +148,16 @@ class ChartTest(unittest.TestCase):
         env = env_by_name(pod["containers"][0])
         self.assertEqual(env["DXSCALE_EXECUTION_BACKEND"]["value"], "kubernetes")
         self.assertEqual(env["DXSCALE_KUBERNETES_NAMESPACE"]["value"], SANDBOX_NAMESPACE)
+        self.assertEqual(env["DXSCALE_KUBERNETES_MAX_TIMEOUT_SECONDS"]["value"], "120")
         self.assertEqual(env["DXSCALE_EXECUTION_STATE_ROOT"]["value"], "/var/lib/dxscale/execution")
+
+    def test_worker_timeout_is_bounded_and_configurable(self):
+        docs = self.render("--set", "execution.maxTimeoutSeconds=600")
+        worker = docs["Deployment", "test-release-worker"]
+        env = env_by_name(worker["spec"]["template"]["spec"]["containers"][0])
+        self.assertEqual(env["DXSCALE_KUBERNETES_MAX_TIMEOUT_SECONDS"]["value"], "600")
+        for value in (0, 3601):
+            self.assertNotEqual(helm("template", "--set", f"execution.maxTimeoutSeconds={value}").returncode, 0)
 
     def test_custom_images_and_openrouter_reference(self):
         image = "registry.example.com/agent@sha256:" + "3" * 64

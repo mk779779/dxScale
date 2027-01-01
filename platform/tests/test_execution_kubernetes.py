@@ -1,6 +1,7 @@
 import base64
 import copy
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -81,6 +82,27 @@ class ControlPlane:
 
 def make_connector(tmp_path, api):
     return KubernetesConnector(tmp_path / "state", NAMESPACE, IMAGE, api)
+
+
+@pytest.mark.parametrize(
+    ("operator_limit", "requested", "remaining", "expected"),
+    [(None, 900, 800, 120), (600, 900, 800, 600), (600, 420, 800, 420), (600, 900, 300, 300)],
+)
+async def test_job_deadline_respects_operator_run_and_absolute_limits(
+    tmp_path, sample, monkeypatch, operator_limit, requested, remaining, expected,
+):
+    now = 1_800_000_000
+    monkeypatch.setattr("dxscale.execution.kubernetes.time.time", lambda: now)
+    api = ControlPlane()
+    options = {} if operator_limit is None else {"max_timeout_seconds": operator_limit}
+    connector = KubernetesConnector(tmp_path, NAMESPACE, IMAGE, api, **options)
+    request = sample.model_copy(update={
+        "limits": sample.limits.model_copy(update={"timeout_seconds": requested}),
+        "deadline_at": datetime.fromtimestamp(now + remaining, UTC),
+    })
+    await connector.ensure_started(request, {})
+    assert api.job["spec"]["activeDeadlineSeconds"] == expected
+    assert connector.deadline(request) == now + expected
 
 
 async def test_custom_job_uses_pinned_image_and_safe_runtime_input(tmp_path, sample):

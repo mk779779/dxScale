@@ -19,7 +19,12 @@ from dxscale.agent_runtime.provider import (
     provider_environment,
 )
 from dxscale.execution.docker import DockerConnector
-from dxscale.execution.kubernetes import InClusterAPI, KubernetesConnector, OpenRouterBinding
+from dxscale.execution.kubernetes import (
+    DEFAULT_MAX_TIMEOUT_SECONDS,
+    InClusterAPI,
+    KubernetesConnector,
+    OpenRouterBinding,
+)
 from dxscale.settings import get_settings
 from dxscale.worker.activities import ExecutionActivities
 from dxscale.worker.credentials import request_credentials
@@ -135,6 +140,9 @@ async def run() -> None:
                 approved_images=settings.approved_agent_images,
                 image_pull_secrets=json.loads(os.environ.get("DXSCALE_KUBERNETES_IMAGE_PULL_SECRETS", "[]")),
                 openrouter=OpenRouterBinding.model_validate_json(openrouter) if openrouter else None,
+                max_timeout_seconds=int(os.environ.get(
+                    "DXSCALE_KUBERNETES_MAX_TIMEOUT_SECONDS", str(DEFAULT_MAX_TIMEOUT_SECONDS)
+                )),
             )
         )
 

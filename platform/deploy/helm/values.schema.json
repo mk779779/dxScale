@@ -81,13 +81,14 @@
     "execution": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["sampleImage", "approvedImages", "imagePullSecrets"],
+      "required": ["sampleImage", "approvedImages", "imagePullSecrets", "maxTimeoutSeconds"],
       "properties": {
         "sampleImage": {
           "anyOf": [{ "const": "" }, { "$ref": "#/definitions/publishedImage" }]
         },
         "approvedImages": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/definitions/publishedImage" } },
         "imagePullSecrets": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/definitions/dnsSubdomain" } },
+        "maxTimeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 3600 },
         "openRouter": {
           "type": ["null", "object"],
           "additionalProperties": false,
