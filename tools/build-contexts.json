@@ -23,6 +23,7 @@
       "migrations/env.py",
       "migrations/script.py.mako",
       "migrations/versions/023faa0f1acb_initial_metadata.py",
+      "migrations/versions/b147d451a524_archive_agents.py",
       "pyproject.toml",
       "src/dxscale/__init__.py",
       "src/dxscale/agent_runtime/__init__.py",

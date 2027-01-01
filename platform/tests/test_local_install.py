@@ -57,6 +57,15 @@ def test_staged_context_modes_with_private_umask(monkeypatch, tmp_path, name, fi
         else set()
     )
     assert docker_files == staged_files | release_only
+    if name == "platform":
+        source_migrations = {
+            path.removeprefix("platform/")
+            for path in stage_context.git(
+                "ls-tree", "-r", "--name-only", stage_context.head(), "platform/migrations/versions",
+            ).decode().splitlines()
+            if path.endswith(".py")
+        }
+        assert source_migrations <= staged_files
 
 
 @pytest.fixture
