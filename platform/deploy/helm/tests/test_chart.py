@@ -15,7 +15,7 @@ ENGINE_DIGEST = f"sha256:{'1' * 64}"
 SAMPLE_IMAGE = f"registry.example.com/dxscale/sample@sha256:{'2' * 64}"
 ENGINE_NAMESPACE = "engine"
 SANDBOX_NAMESPACE = "dxscale-sandbox"
-REVISION = "023faa0f1acb"
+REVISION = "b147d451a524"
 
 
 def helm(subcommand, *overrides, kube_version="1.31.0", namespace=ENGINE_NAMESPACE):

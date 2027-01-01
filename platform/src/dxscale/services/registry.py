@@ -64,15 +64,47 @@ def _sample_name_conflict() -> ServiceError:
 
 async def create_agent(tenant_id: str, name: str) -> dict:
     async with get_session_factory()() as db, db.begin():
-        if name == _SAMPLE_AGENT_NAME:
-            # Serialize competing owners of this name with sample deployment.
-            await _lock_tenant(db, tenant_id)
-            existing = await _agent_id_by_name(db, tenant_id, name)
-            if existing == str(_sample_agent_id(tenant_id)):
+        await _lock_tenant(db, tenant_id)
+        existing = await _agent_id_by_name(db, tenant_id, name)
+        if existing is not None:
+            if name == _SAMPLE_AGENT_NAME and existing == str(_sample_agent_id(tenant_id)):
                 raise _sample_name_conflict()
+            raise ServiceError(409, "agent_name_conflict", "An agent already uses this name")
         agent = Agent(id=str(uuid4()), tenant_id=tenant_id, name=name)
         db.add(agent)
         return {"id": agent.id, "agent_id": agent.id, "name": name}
+
+
+async def _owned_agent(db: AsyncSession, tenant_id: str, agent_id: str) -> Agent:
+    agent = await db.scalar(select(Agent).where(Agent.tenant_id == tenant_id, Agent.id == agent_id))
+    if agent is None:
+        raise ServiceError(404, "not_found", "Agent not found")
+    return agent
+
+
+def _require_active_agent(agent: Agent) -> None:
+    if agent.archived:
+        raise ServiceError(404, "not_found", "Agent not found")
+
+
+async def rename_agent(tenant_id: str, agent_id: str, name: str) -> dict:
+    async with get_session_factory()() as db, db.begin():
+        await _lock_tenant(db, tenant_id)
+        agent = await _owned_agent(db, tenant_id, agent_id)
+        _require_active_agent(agent)
+        existing = await _agent_id_by_name(db, tenant_id, name)
+        if existing is not None and existing != agent.id:
+            raise ServiceError(409, "agent_name_conflict", "An agent already uses this name")
+        agent.name = name
+        return {"id": agent.id, "agent_id": agent.id, "name": agent.name}
+
+
+async def archive_agent(tenant_id: str, agent_id: str) -> None:
+    async with get_session_factory()() as db, db.begin():
+        # Run admission takes the same lock so it cannot race a deletion.
+        await _lock_tenant(db, tenant_id)
+        agent = await _owned_agent(db, tenant_id, agent_id)
+        agent.archived = True
 
 
 async def publish_version(
@@ -95,11 +127,8 @@ async def publish_version(
     if not entrypoint or any(not x or "\x00" in x for x in entrypoint):
         raise ServiceError(422, "invalid_entrypoint", "Entrypoint must contain nonempty arguments")
     async with get_session_factory()() as db, db.begin():
-        agent = await db.scalar(
-            select(Agent).where(Agent.id == agent_id, Agent.tenant_id == tenant_id)
-        )
-        if agent is None:
-            raise ServiceError(404, "not_found", "Agent not found")
+        await _lock_tenant(db, tenant_id)
+        _require_active_agent(await _owned_agent(db, tenant_id, agent_id))
         tenant = await db.get(Tenant, tenant_id)
         if not set(allowed_tools).issubset(tenant.allowed_tools):
             raise ServiceError(403, "tool_policy", "Requested tools exceed tenant policy")
@@ -143,6 +172,9 @@ async def list_samples(tenant_id: str) -> dict:
     agent_id = str(sample_agent)
     version_id = str(uuid5(sample_agent, image))
     async with get_session_factory()() as db:
+        agent = await db.get(Agent, agent_id)
+        if agent is not None and agent.tenant_id == tenant_id and agent.archived:
+            return {"items": []}
         deployed = await _sample_is_deployed(db, tenant_id, agent_id, version_id)
 
     return {"items": [{
@@ -169,15 +201,19 @@ async def deploy_sample(tenant_id: str, sample_id: str) -> dict:
     deployment = {"agent_id": agent_id, "agent_version_id": version_id}
     async with get_session_factory()() as db, db.begin():
         await _lock_tenant(db, tenant_id)
+        agent = await db.get(Agent, agent_id)
+        if agent is not None:
+            if agent.tenant_id != tenant_id:
+                raise _sample_name_conflict()
+            _require_active_agent(agent)
         if await _sample_is_deployed(db, tenant_id, agent_id, version_id):
             return deployment
 
-        existing = await _agent_id_by_name(db, tenant_id, _SAMPLE_AGENT_NAME)
-        if existing is None:
+        if agent is None:
+            if await _agent_id_by_name(db, tenant_id, _SAMPLE_AGENT_NAME) is not None:
+                raise _sample_name_conflict()
             db.add(Agent(id=agent_id, tenant_id=tenant_id, name=_SAMPLE_AGENT_NAME))
             await db.flush()
-        elif existing != agent_id:
-            raise _sample_name_conflict()
 
         db.add(AgentVersion(
             id=version_id,

@@ -5,7 +5,7 @@ image:
   pullSecrets: []
 
 migration:
-  revision: "023faa0f1acb"
+  revision: "b147d451a524"
   activeDeadlineSeconds: 180
   resources:
     requests: {cpu: 100m, memory: 128Mi, ephemeral-storage: 32Mi}

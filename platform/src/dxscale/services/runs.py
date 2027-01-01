@@ -21,7 +21,7 @@ from dxscale.contracts.execution import (
     ExecutionRequest,
     ExecutionResult,
 )
-from dxscale.db.models import AgentVersion, Artifact, Event, Outbox, Run, Session, Tenant
+from dxscale.db.models import Agent, AgentVersion, Artifact, Event, Outbox, Run, Session, Tenant
 from dxscale.db.session import get_session_factory
 from dxscale.services.errors import ServiceError
 
@@ -141,8 +141,9 @@ async def create_run(
             .with_for_update()
         )
         version = await db.scalar(
-            select(AgentVersion).where(
-                AgentVersion.id == agent_version_id, AgentVersion.tenant_id == tenant_id
+            select(AgentVersion).join(Agent).where(
+                AgentVersion.id == agent_version_id, AgentVersion.tenant_id == tenant_id,
+                Agent.archived.is_(False),
             )
         )
         if session is None or version is None:

@@ -3,7 +3,7 @@ image:
   digest: "" # Supply the reviewed engine sha256 digest.
 
 migration:
-  revision: "023faa0f1acb"
+  revision: "b147d451a524"
 
 database:
   migration:

@@ -5,7 +5,7 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI, Header, Request, Security
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from dxscale.api.browser_session import LocalAdminSession
@@ -83,6 +83,31 @@ async def health():
 async def create_agent(body: AgentCreate, principal: Annotated[auth.Principal, Depends(deploy)]):
     """Register an agent. Requires deployer or admin."""
     return await registry.create_agent(principal.tenant_id, body.name)
+
+
+@app.patch("/v1/agents/{agent_id}", responses={
+    200: {"model": AgentCreated}, **bearer_errors(404, 409, 422),
+})
+async def rename_agent(
+    agent_id: str, body: AgentCreate, principal: Annotated[auth.Principal, Depends(deploy)],
+    expected_workspace: OptionalExpectedWorkspace = None,
+):
+    """Rename an agent in the caller's workspace."""
+    require_workspace(principal, expected_workspace)
+    return await registry.rename_agent(principal.tenant_id, agent_id, body.name)
+
+
+@app.delete("/v1/agents/{agent_id}", status_code=204, response_class=Response, responses={
+    **bearer_errors(404, 409),
+})
+async def archive_agent(
+    agent_id: str, principal: Annotated[auth.Principal, Depends(deploy)],
+    expected_workspace: OptionalExpectedWorkspace = None,
+):
+    """Archive an agent and keep its published versions and execution history."""
+    require_workspace(principal, expected_workspace)
+    await registry.archive_agent(principal.tenant_id, agent_id)
+    return Response(status_code=204)
 
 
 @app.post("/v1/agents/{agent_id}/versions", status_code=201, responses={

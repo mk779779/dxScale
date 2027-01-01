@@ -95,6 +95,27 @@ def test_list_agents_follows_workspace_cursor(monkeypatch):
     assert [json.loads(row)["id"] for row in result.stdout.splitlines()] == ["first", "second"]
 
 
+def test_agent_lifecycle_commands_use_tenant_api(monkeypatch):
+    def handle(request):
+        assert request.url.path == "/v1/agents/agent-1"
+        if request.method == "PATCH":
+            assert json.loads(request.content) == {"name": "renamed"}
+            return httpx.Response(200, json={"id": "agent-1", "name": "renamed"})
+        if request.method == "DELETE":
+            return httpx.Response(204)
+        assert request.method == "GET"
+        return httpx.Response(200, json={"id": "agent-1", "name": "original", "version_count": 1})
+
+    for args, field, expected in (
+        (["agent", "agent-1"], "name", "original"),
+        (["rename-agent", "agent-1", "renamed"], "name", "renamed"),
+        (["delete-agent", "agent-1"], "archived", True),
+    ):
+        result = invoke(monkeypatch, handle, args)
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)[field] == expected
+
+
 def test_cluster_create_writes_an_owner_only_kubeconfig(tmp_path, monkeypatch):
     from dxscale.cli import kubernetes
 

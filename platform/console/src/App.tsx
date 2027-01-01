@@ -482,10 +482,12 @@ export function App() {
             <AgentDetail
               key={route.id}
               apiKey={key}
+              workspaceId={tenant.id}
               id={route.id}
               revision={revision}
               deploy={() => setModal("deploy")}
               allowed={can(roles, "deployer")}
+              changed={workspaceChanged}
             />
           ) : (
             <Agents
@@ -1084,24 +1086,63 @@ function Agents({
 }
 function AgentDetail({
   apiKey,
+  workspaceId,
   id,
   revision,
   deploy,
   allowed,
+  changed,
 }: {
   apiKey: string;
+  workspaceId: string;
   id: string;
   revision: number;
   deploy: () => void;
   allowed: boolean;
+  changed: () => void;
 }) {
-  const agent = useData<Agent>(apiKey, `/v1/agents/${segment(id)}`, revision);
+  const path = `/v1/agents/${segment(id)}`;
+  const agent = useData<Agent>(apiKey, path, revision);
   const [cursor, setCursor] = useState("");
+  const [action, setAction] = useState<"rename" | "delete" | null>(null);
+  const [name, setName] = useState("");
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<Error>();
   const versions = useData<Page<Version>>(
     apiKey,
     `/v1/agents/${segment(id)}/versions?limit=25${cursor ? `&after=${segment(cursor)}` : ""}`,
     revision,
   );
+  const startAction = (next: "rename" | "delete") => {
+    setName(agent.data?.name ?? "");
+    setError(undefined);
+    setAction(next);
+  };
+  const save = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!action || !allowed || pending) return;
+    setPending(true);
+    setError(undefined);
+    try {
+      const options = { headers: { [EXPECTED_WORKSPACE_HEADER]: workspaceId } };
+      if (action === "rename") {
+        await request(apiKey, path, {
+          ...options,
+          method: "PATCH",
+          body: JSON.stringify({ name }),
+        });
+      } else {
+        await request(apiKey, path, { ...options, method: "DELETE" });
+        go("agents");
+      }
+      setAction(null);
+      changed();
+    } catch (error) {
+      setError(error as Error);
+    } finally {
+      setPending(false);
+    }
+  };
   return (
     <>
       <Link page="agents">← Agents</Link>
@@ -1109,11 +1150,49 @@ function AgentDetail({
         eyebrow="AGENT"
         title={agent.data?.name || "Agent details"}
         actions={
-          <button disabled={!allowed} onClick={deploy}>
-            Deploy version
-          </button>
+          <>
+            <button disabled={!allowed || !agent.data} onClick={deploy}>
+              Deploy version
+            </button>
+            {allowed && agent.data && (
+              <>
+                <button onClick={() => startAction("rename")}>Rename agent</button>
+                <button onClick={() => startAction("delete")}>Delete agent</button>
+              </>
+            )}
+          </>
         }
       />
+      {action && (
+        <Modal
+          title={action === "rename" ? "Rename agent" : "Delete agent"}
+          close={() => {
+            if (!pending) setAction(null);
+          }}
+        >
+          <form className="modal-body" onSubmit={save}>
+            {action === "rename" ? (
+              <label>
+                Agent name
+                <input
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
+                  required
+                  maxLength={200}
+                  pattern={"[a-zA-Z0-9][a-zA-Z0-9_.\\-]*"}
+                  disabled={pending}
+                />
+              </label>
+            ) : (
+              <p>Delete {agent.data?.name}? Past runs and reports stay available.</p>
+            )}
+            <Failure error={error} />
+            <button type="submit" disabled={pending}>
+              {action === "rename" ? "Save name" : "Delete agent"}
+            </button>
+          </form>
+        </Modal>
+      )}
       <Id value={id} />
       <Failure error={agent.error} retry={agent.retry} />
       <h2 className="section-title">

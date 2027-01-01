@@ -31,7 +31,7 @@
       "additionalProperties": false,
       "required": ["revision", "activeDeadlineSeconds", "resources"],
       "properties": {
-        "revision": { "const": "023faa0f1acb" },
+        "revision": { "const": "b147d451a524" },
         "activeDeadlineSeconds": { "type": "integer", "minimum": 30, "maximum": 600 },
         "resources": { "$ref": "#/definitions/resources" }
       }

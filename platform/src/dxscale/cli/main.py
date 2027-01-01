@@ -103,6 +103,29 @@ def agents(ctx: typer.Context, query: Annotated[str | None, typer.Option("--quer
 
 
 @app.command()
+def agent(ctx: typer.Context, agent_id: str):
+    """Read a deployed agent in this workspace."""
+    with connection(ctx) as client:
+        emit(client.request("GET", f"v1/agents/{resource_id(agent_id)}"))
+
+
+@app.command()
+def rename_agent(ctx: typer.Context, agent_id: str, name: str):
+    """Rename an agent while keeping its deployed versions."""
+    with connection(ctx) as client:
+        emit(client.request("PATCH", f"v1/agents/{resource_id(agent_id)}", body={"name": name}))
+
+
+@app.command()
+def delete_agent(ctx: typer.Context, agent_id: str):
+    """Archive an agent and preserve its existing run history."""
+    agent_id = resource_id(agent_id)
+    with connection(ctx) as client:
+        client.request("DELETE", f"v1/agents/{agent_id}")
+    emit({"id": agent_id, "archived": True})
+
+
+@app.command()
 def run(
     ctx: typer.Context,
     session_id: str,

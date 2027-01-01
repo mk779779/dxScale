@@ -67,6 +67,19 @@ dxscale agents
 
 For new versions of the same agent, use `dxscale deploy --agent-id AGENT_ID` with the new manifest and start a new session. In the console at `/console/`, sign in with the same workspace key and look for the agent under **Agents** and the saved run under **Runs**. The starter returns `42` and `tool.completed` on a successful provider-free run.
 
+## Manage a deployed agent
+
+Get the agent ID from `dxscale agents` or the `agent_id` in the deployment output. Use a deployer or admin workspace key for changes.
+
+```sh
+dxscale agent "$agent_id"
+dxscale rename-agent "$agent_id" my-agent-v2
+dxscale deploy ./updated-agent.json --agent-id "$agent_id"
+dxscale delete-agent "$agent_id"
+```
+
+The agent details page also offers **Rename agent**, **Deploy version**, and **Delete agent**. Deleting archives the agent, removes it from the agent list, and prevents new runs and versions. Its name stays reserved in the workspace. Previously accepted runs and their reports remain accessible under **Runs**.
+
 This preview runs reviewed, self-contained Python agents. Tasks are capped at 8 KiB, the Kubernetes termination message holds up to 4 KiB of results and events, and each Job gets at most one CPU and 512 MiB. The operator's Helm value `execution.maxTimeoutSeconds` sets the Job ceiling. It defaults to 120 seconds and accepts values from 1 through 3600. For a longer run, publish a version with a sufficient `limits.timeout_seconds`, request that time with `--timeout-seconds`, and set the cluster ceiling accordingly. Queue time still counts against the run deadline. Inputs and the bounded result are visible to principals with sandbox Job and Pod read access. Use synthetic data for qualification. Engine-granted tools, session history, and general provider access require separate execution support.
 
 ## Test with OpenRouter
