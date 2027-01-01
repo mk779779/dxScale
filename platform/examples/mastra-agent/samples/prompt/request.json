@@ -1,0 +1,13 @@
+{
+  "tenant_id": "example-tenant",
+  "run_id": "example-prompt-run",
+  "session_id": "example-session",
+  "agent_version_id": "example-prompt-version",
+  "image": "example.invalid/mastra-offline-prompt@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+  "entrypoint": [
+    "node",
+    "/opt/agent/dist/main.js"
+  ],
+  "task": "Name a color.",
+  "workspace_key": "example-workspace"
+}

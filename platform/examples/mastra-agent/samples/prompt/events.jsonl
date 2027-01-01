@@ -1,0 +1,1 @@
+{"schema_version":1,"event_key":"mastra:prompt-1","type":"model.completed","payload":{"call_id":"prompt-1","usage":{"input_tokens":13,"output_tokens":28}}}

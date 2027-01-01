@@ -188,7 +188,7 @@ jobs:
         with:
           node-version-file: platform/examples/mastra-agent/.node-version
           package-manager-cache: false
-      - name: Install from a clean cache and verify the lock offline
+      - name: Verify locked installs and build for offline runtime
         working-directory: platform/examples/mastra-agent
         run: |
           node --version
@@ -222,11 +222,13 @@ jobs:
             test "$status" -eq 1
             grep -F 'EUSAGE' install.log
           )
-      - name: Build and exercise the compiled offline example
+          npm run build
+          npm ci --offline --omit=dev "${install_args[@]}"
+          shasum -a 256 -c "$cache/lock.sha256"
+      - name: Exercise the compiled example with production dependencies offline
         working-directory: platform/examples/mastra-agent
         run: |
-          npm run build
-          summary=$(npm test --silent)
+          summary=$(NODE_OPTIONS=--import=./test/deny-network.mjs npm test --silent)
           printf '%s\n' "$summary"
           node -e '
             const { executedPasses, passed, tests, failed, cancelled, skipped, todo } =

@@ -6,9 +6,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { runManaged } from '../dist/main.js';
 
 const sample = (file) => readFileSync(new URL(`../samples/${file}`, import.meta.url), 'utf8');
 const sampleRequest = JSON.parse(sample('request.json'));
+const promptRequest = JSON.parse(sample('prompt/request.json'));
 const entrypoint = fileURLToPath(new URL('../dist/main.js', import.meta.url));
 const networkGuard = fileURLToPath(new URL('./deny-network.mjs', import.meta.url));
 const suiteGate = fileURLToPath(new URL('./run-suite.mjs', import.meta.url));
@@ -19,7 +21,7 @@ function temporaryDirectory(t) {
   return directory;
 }
 
-function isolateRun(t, request) {
+function isolateRun(t, request, taskMode) {
   const cwd = temporaryDirectory(t);
   const requestPath = join(cwd, 'request.json');
   const workspacePath = join(cwd, 'workspace');
@@ -36,6 +38,7 @@ function isolateRun(t, request) {
           HOME: workspacePath,
           DXSCALE_EXAMPLE_REQUEST: requestPath,
           DXSCALE_EXAMPLE_WORKSPACE: workspacePath,
+          ...(taskMode && { DXSCALE_EXAMPLE_TASK_MODE: taskMode }),
         },
         timeout: 15_000,
       });
@@ -44,6 +47,9 @@ function isolateRun(t, request) {
       assert.equal(result.stdout, '');
       assert.equal(result.stderr, '');
       return result.status;
+    },
+    runWithBroker(transport) {
+      return runManaged(requestPath, workspacePath, taskMode, transport);
     },
     read(file) {
       return readFileSync(join(runDirectory, file), 'utf8');
@@ -121,5 +127,155 @@ test('the test gate rejects skipped tests and empty files alongside passing test
     assert.ifError(run.error);
     assert.equal(run.status, 1, run.stderr);
     assert.equal(JSON.parse(run.stdout).executedPasses, 1);
+  }
+});
+
+test('the same prompt revision runs distinct plain text tasks and preserves saved results', (t) => {
+  const firstRun = isolateRun(t, promptRequest, 'prompt');
+  assert.equal(firstRun.run(), 0);
+  const result = firstRun.read('result.json');
+  const event = firstRun.read('events.jsonl');
+  assert.deepEqual(JSON.parse(result), JSON.parse(sample('prompt/result.json')));
+  assert.equal(event, sample('prompt/events.jsonl'));
+  assert.equal(firstRun.run(), 2);
+  assert.equal(firstRun.read('result.json'), result);
+  assert.equal(firstRun.read('events.jsonl'), event);
+
+  const secondRequest = {
+    ...promptRequest,
+    run_id: 'example-second-prompt-run',
+    task: '{This is plain text}\nTry another color. 🪻',
+  };
+  const secondRun = isolateRun(t, secondRequest, 'prompt');
+  assert.equal(secondRun.run(), 0);
+  const secondResult = JSON.parse(secondRun.read('result.json'));
+  assert.deepEqual(secondResult.result, {
+    text: `Offline reply: ${secondRequest.task}`,
+    usage: { input_tokens: 41, output_tokens: 56 },
+    provenance: {
+      run_id: secondRequest.run_id,
+      agent_version_id: promptRequest.agent_version_id,
+      call_id: 'prompt-1',
+      image: promptRequest.image,
+    },
+  });
+  const records = secondRun.read('events.jsonl').trimEnd().split('\n').map(JSON.parse);
+  assert.deepEqual(records, [{
+    schema_version: 1, event_key: 'mastra:prompt-1', type: 'model.completed',
+    payload: { call_id: 'prompt-1', usage: secondResult.result.usage },
+  }]);
+});
+
+test('prompt mode rejects malformed input and missing revision provenance', (t) => {
+  for (const update of [
+    { task: '' },
+    { task: ' \n\t' },
+    { task: { text: 'must be a string' } },
+    { task: 'a'.repeat(4097) },
+    { agent_version_id: null },
+    { image: 'example.invalid/mastra-offline-prompt:latest' },
+  ]) {
+    const app = isolateRun(t, { ...promptRequest, ...update }, 'prompt');
+    assert.equal(app.run(), 1);
+    assert.deepEqual(JSON.parse(app.read('result.json')), {
+      status: 'failed', cost_usd: 0, error_code: 'invalid_task',
+    });
+    assert.deepEqual(app.files(), ['mastra.started', 'result.json']);
+  }
+});
+
+const promptBinding = {
+  tenant_id: promptRequest.tenant_id,
+  run_id: promptRequest.run_id,
+  agent_version_id: promptRequest.agent_version_id,
+  call_id: 'prompt-1',
+};
+const successfulDelivery = {
+  status: 'completed',
+  binding: promptBinding,
+  text: 'Violet.',
+  usage: { input_tokens: 13, output_tokens: 7 },
+};
+
+test('broker retries reuse the request and duplicate replies yield one usage record and event', async (t) => {
+  const app = isolateRun(t, promptRequest, 'prompt');
+  const attempts = [];
+
+  assert.equal(await app.runWithBroker(async (request) => {
+    attempts.push(request);
+    if (attempts.length === 1) {
+      return [{ status: 'failed', binding: promptBinding, code: 'pre_dispatch_unavailable' }];
+    }
+    return [successfulDelivery, structuredClone(successfulDelivery)];
+  }), 0);
+  assert.equal(attempts.length, 2);
+  assert.equal(attempts[0], attempts[1]);
+  assert.deepEqual(attempts[0], { binding: promptBinding, prompt: promptRequest.task });
+
+  const result = JSON.parse(app.read('result.json'));
+  assert.deepEqual(result, {
+    status: 'completed',
+    cost_usd: 0,
+    result: {
+      text: successfulDelivery.text,
+      usage: successfulDelivery.usage,
+      provenance: {
+        run_id: promptBinding.run_id,
+        agent_version_id: promptBinding.agent_version_id,
+        call_id: promptBinding.call_id,
+        image: promptRequest.image,
+      },
+    },
+  });
+  const records = app.read('events.jsonl').trimEnd().split('\n').map(JSON.parse);
+  assert.deepEqual(records, [{
+    schema_version: 1, event_key: 'mastra:prompt-1', type: 'model.completed',
+    payload: { call_id: 'prompt-1', usage: successfulDelivery.usage },
+  }]);
+});
+
+test('malformed or conflicting broker replies leave a sanitized failure and no event', async (t) => {
+  for (const deliveries of [
+    [],
+    [{ ...successfulDelivery, usage: null }],
+    [{ ...successfulDelivery, usage: { input_tokens: -1, output_tokens: 7 } }],
+    [{ ...successfulDelivery, binding: { ...promptBinding, tenant_id: 'different-tenant' } }],
+    [{ ...successfulDelivery, binding: { ...promptBinding, run_id: 'different-run' } }],
+    [{ ...successfulDelivery, binding: { ...promptBinding, agent_version_id: 'different-version' } }],
+    [{ ...successfulDelivery, binding: { ...promptBinding, call_id: 'different-call' } }],
+    [successfulDelivery, { ...successfulDelivery, text: 'conflicting response' }],
+  ]) {
+    const app = isolateRun(t, promptRequest, 'prompt');
+    let attempts = 0;
+    assert.equal(await app.runWithBroker(async () => {
+      attempts += 1;
+      return deliveries;
+    }), 1);
+    assert.equal(attempts, 1);
+    assert.deepEqual(JSON.parse(app.read('result.json')), {
+      status: 'failed', cost_usd: 0, error_code: 'model_execution_failed',
+    });
+    assert.deepEqual(app.files(), ['mastra.started', 'result.json']);
+  }
+});
+
+test('the broker only retries explicit pre-dispatch failures, once', async (t) => {
+  for (const [code, expectedAttempts] of [
+    ['pre_dispatch_unavailable', 2],
+    ['denied', 1],
+    ['unavailable', 1],
+    ['uncertain_dispatch', 1],
+  ]) {
+    const app = isolateRun(t, promptRequest, 'prompt');
+    let attempts = 0;
+    assert.equal(await app.runWithBroker(async () => {
+      attempts += 1;
+      return [{ status: 'failed', binding: promptBinding, code }];
+    }), 1);
+    assert.equal(attempts, expectedAttempts);
+    assert.deepEqual(JSON.parse(app.read('result.json')), {
+      status: 'failed', cost_usd: 0, error_code: 'model_execution_failed',
+    });
+    assert.deepEqual(app.files(), ['mastra.started', 'result.json']);
   }
 });
