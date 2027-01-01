@@ -1,6 +1,5 @@
 """dxScale's command line interface."""
 import json
-import subprocess
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated
@@ -194,7 +193,7 @@ def diagnose(
                 checks.append(inspect_job(context, sandbox, tenant_id, run_id))
         except FileNotFoundError:
             checks.append(finding("kubernetes", "unavailable", "Install kubectl to check the selected cluster."))
-        except (subprocess.SubprocessError, OSError, KeyError, ValueError, TypeError):
+        except (AttributeError, KeyError, ValueError, TypeError):
             checks.append(finding(
                 "kubernetes", "unavailable", "Verify the context, namespace, and read permissions with your operator.",
             ))

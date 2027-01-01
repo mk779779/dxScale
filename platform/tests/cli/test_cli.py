@@ -376,8 +376,8 @@ def test_deploy_unapproved_image_reports_only_known_remediation(tmp_path, monkey
     assert "secret upstream detail" not in result.output
 
 
-@pytest.mark.parametrize("matching_pod", [False, True])
-def test_diagnose_kubernetes_checks_rollout_and_only_the_authorized_job(monkeypatch, matching_pod):
+@pytest.mark.parametrize(("matching_pod", "read_dispatcher"), [(False, True), (True, True), (True, False)])
+def test_diagnose_kubernetes_checks_rollout_and_only_the_authorized_job(monkeypatch, matching_pod, read_dispatcher):
     calls = []
     kubectl_secret = "synthetic-kubernetes-secret"
     monkeypatch.setenv("DXSCALE_API_KEY", "synthetic-environment-workspace-key")
@@ -406,6 +406,8 @@ def test_diagnose_kubernetes_checks_rollout_and_only_the_authorized_job(monkeypa
             assert command[2] == "--namespace=engine"
             status = {"availableReplicas": 1, "replicas": 1, "observedGeneration": 3, "updatedReplicas": 1}
             if command[6] == "review-dispatcher":
+                if not read_dispatcher:
+                    raise subprocess.CalledProcessError(1, command, stderr=kubectl_secret)
                 status["observedGeneration"] = 2
             payload = {"metadata": {"generation": 3}, "spec": {}, "status": status}
         elif command[5] == "job":
@@ -430,7 +432,8 @@ def test_diagnose_kubernetes_checks_rollout_and_only_the_authorized_job(monkeypa
     assert result.exit_code == 1, result.output
     checks = {check["check"]: check["status"] for check in json.loads(result.stdout)["checks"]}
     assert checks == {
-        "engine": "ok", "run": "running", "kubernetes_api": "ok", "kubernetes_dispatcher": "not_ready",
+        "engine": "ok", "run": "running", "kubernetes_api": "ok",
+        "kubernetes_dispatcher": "not_ready" if read_dispatcher else "unavailable",
         "kubernetes_worker": "ok",
         "kubernetes_run": "image_pull_failed" if matching_pod else "no_pull_failure_observed",
     }

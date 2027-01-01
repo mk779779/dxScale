@@ -73,25 +73,28 @@ def inspect_engine(
     return findings, tenant_id
 
 
-def kubectl_read(context: str, namespace: str, *resources: str) -> dict:
+def kubectl_read(context: str, namespace: str, *resources: str) -> dict | None:
     # Capture output before interpreting it. Object descriptions, kubectl errors
     # and exec credential plugin errors can include credentials or workload data.
-    response = subprocess.run(
-        [
-            "kubectl", f"--context={context}", f"--namespace={namespace}",
-            "--request-timeout=8s", "get", *resources, "--ignore-not-found", "-o", "json",
-        ],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        timeout=12,
-        check=True,
-        env={k: v for k, v in os.environ.items() if k not in {"DXSCALE_API_KEY", "OPENROUTER_API_KEY"}},
-    )
-    payload = json.loads(response.stdout) if response.stdout.strip() else {}
-    if not isinstance(payload, dict):
-        raise ValueError("unexpected Kubernetes response")
-    return payload
+    try:
+        response = subprocess.run(
+            [
+                "kubectl", f"--context={context}", f"--namespace={namespace}",
+                "--request-timeout=8s", "get", *resources, "--ignore-not-found", "-o", "json",
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=12,
+            check=True,
+            env={k: v for k, v in os.environ.items() if k not in {"DXSCALE_API_KEY", "OPENROUTER_API_KEY"}},
+        )
+        payload = json.loads(response.stdout) if response.stdout.strip() else {}
+    except FileNotFoundError:
+        raise  # Report a missing executable once, not for each workload.
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return None
+    return payload if isinstance(payload, dict) else None
 
 
 def inspect_deployments(context: str, namespace: str, release: str) -> list[dict[str, str]]:
@@ -99,6 +102,11 @@ def inspect_deployments(context: str, namespace: str, release: str) -> list[dict
     for role in ROLES:
         deployment = kubectl_read(context, namespace, "deployment", f"{release}-{role}")
         check = f"kubernetes_{role}"
+        if deployment is None:
+            findings.append(finding(
+                check, "unavailable", "Verify the context, Engine namespace, and permission to read this deployment.",
+            ))
+            continue
         if not deployment:
             findings.append(finding(
                 check, "not_found", "Confirm the kubeconfig context, Helm release, and engine namespace.",
@@ -125,6 +133,8 @@ def inspect_job(context: str, sandbox: str, tenant_id: str, run_id: str) -> dict
     check = "kubernetes_run"
     job_name = execution_identity(tenant_id, run_id)
     job = kubectl_read(context, sandbox, "job", job_name)
+    if job is None:
+        return finding(check, "unavailable", "Verify permission to read the Job in the selected sandbox namespace.")
     if not job:
         return finding(
             check, "not_observed", "Confirm the sandbox namespace. The Job may not exist yet or may have expired.",
@@ -134,6 +144,8 @@ def inspect_job(context: str, sandbox: str, tenant_id: str, run_id: str) -> dict
     if not isinstance(uid, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,128}", uid):
         raise ValueError("invalid Job identity")
     pods = kubectl_read(context, sandbox, "pods", f"--selector=batch.kubernetes.io/controller-uid={uid}")
+    if pods is None:
+        return finding(check, "unavailable", "Verify permission to list Pods in the selected sandbox namespace.")
     for pod in pods["items"]:
         if not any(
             ref.get("uid") == uid and ref.get("kind") == "Job" and ref.get("controller") is True
