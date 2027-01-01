@@ -66,7 +66,8 @@ def check_openrouter(key: str, model: str) -> dict:
         "POST", "https://openrouter.ai/api/v1/chat/completions",
         headers={"Authorization": f"Bearer {key}"},
         json={
-            "model": model, "max_tokens": 32, "usage": {"include": True},
+            "model": model, "max_tokens": 256, "usage": {"include": True},
+            "reasoning": {"enabled": False},
             "provider": {"allow_fallbacks": False},
             "messages": [{"role": "user", "content": "Reply with the word OK."}],
         },
