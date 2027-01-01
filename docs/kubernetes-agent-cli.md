@@ -2,16 +2,30 @@
 
 The dxScale CLI deploys a compatible Python agent from your local Git checkout. The build uses the selected directory at its current commit. An operator approves the resulting image digest on the cluster. The engine registers an immutable version under your workspace and the worker launches a restricted Job for each run. You can inspect the deployed agent, its result, and tool events through the same Engine API and console as the rest of dxScale. [Feature #41](https://github.com/mk779779/dxScale/issues/41)
 
-## Choose a cluster
+## Install the CLI
 
-Install Git, uv, Docker Buildx, `kubectl`, and Helm 3 on the machine where you run the CLI. Run the CLI from a reviewed dxScale checkout, using the host Docker and Kubernetes tools.
+Use Python 3.12–3.14 and [uv](https://docs.astral.sh/uv/). The standalone wheel contains the CLI and its shared API contracts. `uv tool install` keeps it in its own environment. It works with dxScale Engine API v1 on an Engine revision that includes [#41](https://github.com/mk779779/dxScale/issues/41).
+
+Get the exact versioned wheel and `SHA256SUMS` from a successful [CLI candidate run](https://github.com/mk779779/dxScale/actions/workflows/cli-candidate.yml) on the intended `main` commit. [Build and verify a candidate](engine-releases.md#standalone-cli-candidates)
+
+```sh
+shasum -a 256 -c SHA256SUMS
+uv tool install --python 3.13 "$PWD/dxscale_cli-0.1.0-py3-none-any.whl"
+dxscale --help
+```
+
+Use the published filename for the version you intend to install. If `dxscale` is missing from your PATH, run `uv tool update-shell` and reopen the terminal. Install Git and Docker with Buildx on the build machine. `kubectl` and Helm 3 are needed only for the cluster operations below.
+
+You can also keep using the CLI from a reviewed dxScale checkout. Run this from that checkout's root:
 
 ```sh
 dxscale_checkout="$PWD"
 dxscale() { uv run --project "$dxscale_checkout/platform" --frozen dxscale "$@"; }
 ```
 
-For an existing cluster, use its kubeconfig and set `context` to the intended context. For a disposable local cluster, install k3d 5.9+ and create a separate kubeconfig. The command leaves your default context in place.
+## Choose a cluster
+
+If you already have the Engine's HTTPS endpoint and a workspace key, skip to [Build, approve, and deploy](#build-approve-and-deploy). To operate an existing cluster locally, use its kubeconfig and set `context` to the intended context. For a disposable local cluster, install k3d 5.9+ and create a separate kubeconfig. The command leaves your default context in place.
 
 ```sh
 dxscale cluster create agent-dev --kubeconfig "$PWD/agent-dev.kubeconfig"
@@ -36,7 +50,7 @@ python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["image"])' "$de
 
 Use the worker's architecture for `--platform`. The CLI accepts a Git repo or a project within one. Commit the selected project's changes first. The build receives the committed snapshot, so keep secrets outside version control and review your Dockerfile and build inputs. The JSON output is a deployable manifest and includes the registry's immutable digest. The image records the source commit in its OCI revision label. If dependency downloads use a private CA, pass `--build-ca /path/to/ca-bundle.pem`. The starter mounts this bundle only for the dependency-install step.
 
-Add the reviewed reference to `execution.approvedImages` in your Helm values. Keep the approved digests needed for existing versions. Omit `sampleImage` for an installation dedicated to custom agents. The operator can install or update the engine against the explicit context:
+Add the reviewed reference to `execution.approvedImages` in your Helm values. Keep the approved digests needed for existing versions. Omit `sampleImage` for an installation dedicated to custom agents. The operator can install or update the engine against the explicit context. Point `--chart` at the installed version's local Helm chart or at `platform/deploy/helm` in the matching source checkout:
 
 ```sh
 dxscale cluster install --context "$context" --namespace dxscale --release dxscale \
@@ -51,7 +65,16 @@ Open a local port forward in a separate terminal, or use the installation's HTTP
 dxscale cluster forward --context "$context" --namespace dxscale --release dxscale
 ```
 
-Set `DXSCALE_API_KEY` in your shell using your workspace key. The default API endpoint is `http://127.0.0.1:58000` through the port forward. Set `DXSCALE_API_URL` when using another endpoint. Run the starter and inspect its saved output:
+Set `DXSCALE_API_KEY` in your shell using your workspace key. In Bash or Zsh, paste the key at this hidden prompt and press Enter:
+
+```sh
+printf 'dxScale workspace key: '
+IFS= read -rs DXSCALE_API_KEY
+printf '\n'
+export DXSCALE_API_KEY
+```
+
+The default API endpoint is `http://localhost:58000` through the port forward. For a remote Engine, `export DXSCALE_API_URL=https://your-engine.example.com` using its HTTPS endpoint. Run the starter and inspect its saved output:
 
 ```sh
 resource_id() { python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])'; }

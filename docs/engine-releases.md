@@ -64,3 +64,19 @@ gh attestation verify SHA256SUMS --repo mk779779/dxScale \
   --signer-workflow "$SIGNER" --source-digest SOURCE_SHA
 sha256sum --check SHA256SUMS
 ```
+
+## Standalone CLI candidates
+
+The standalone `dxscale-cli` wheel has its own version in `tools/cli-release/pyproject.toml`. Record the wheel filename and SHA-256, `source-revision.txt`, and compatible Engine API revision with the release. For the initial wheel, use Engine API v1 with the CLI deployment and lifecycle support from [#41](https://github.com/mk779779/dxScale/issues/41).
+
+The [CLI candidate workflow](https://github.com/mk779779/dxScale/actions/workflows/cli-candidate.yml) builds one wheel from committed, allowlisted files. Its Linux and macOS jobs install the exact same bytes in clean tool environments and exercise the installed command against a provider-free API fixture on Python 3.12–3.14. Use a passing run on the intended `main` commit to select the artifact. The workflow keeps candidates as Actions artifacts.
+
+To build locally with Python 3.12–3.14 and uv, check out the source commit and run:
+
+```sh
+python3 tools/build_cli.py --output dist/cli
+cd dist/cli
+shasum -a 256 -c SHA256SUMS
+```
+
+The output directory must be new. Verify that `source-revision.txt` contains the intended commit. Keep the wheel and its checksum together for the [CLI installation](kubernetes-agent-cli.md#install-the-cli). Follow [#5](https://github.com/mk779779/dxScale/issues/5) for production artifact distribution.

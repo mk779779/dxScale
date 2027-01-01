@@ -1,4 +1,4 @@
-"""Stage a named image context from only the committed allowlist."""
+"""Stage a named build context from only the committed allowlist."""
 
 import argparse
 import json
@@ -34,7 +34,7 @@ def stage(name, destination, *, revision=None):
     revision = revision or head()
     contexts = json.loads(git("show", f"{revision}:tools/build-contexts.json"))
     selection = contexts[name]
-    prefix = checked_path(selection["root"])
+    prefix = PurePosixPath() if selection["root"] is None else checked_path(selection["root"])
     entries = {}
     for item in git("ls-tree", "-rz", "--full-tree", revision).split(b"\0"):
         if item:

@@ -82,6 +82,26 @@
       "uv.lock"
     ]
   },
+  "cli": {
+    "root": null,
+    "files": [
+      "LICENSE",
+      "THIRD_PARTY_NOTICES.md",
+      "tools/cli-release/pyproject.toml",
+      "platform/src/dxscale/__init__.py",
+      "platform/src/dxscale/cli/__init__.py",
+      "platform/src/dxscale/cli/agent_check.py",
+      "platform/src/dxscale/cli/client.py",
+      "platform/src/dxscale/cli/kubernetes.py",
+      "platform/src/dxscale/cli/main.py",
+      "platform/src/dxscale/cli/manifest.py",
+      "platform/src/dxscale/cli/source.py",
+      "platform/src/dxscale/contracts/__init__.py",
+      "platform/src/dxscale/contracts/capabilities.py",
+      "platform/src/dxscale/contracts/execution.py",
+      "platform/src/dxscale/contracts/source_build.py"
+    ]
+  },
   "langgraph": {
     "root": "platform/examples/langgraph-agent",
     "files": [
