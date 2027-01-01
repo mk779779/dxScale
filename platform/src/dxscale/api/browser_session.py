@@ -32,6 +32,7 @@ _WRITE = re.compile(
     rf"/v1/(?:agents(?:/{_ID}/versions)?|sessions(?:/{_ID}/runs)?|"
     rf"runs/{_ID}/cancel|console/samples/{_ID}/deploy)"
 )
+_MANAGE_AGENT = re.compile(rf"/v1/agents/{_ID}")
 
 
 def configured():
@@ -134,7 +135,8 @@ class LocalAdminSession:
             return await self.app(scope, receive, send)
         request = Request(scope)
         allowed = ((request.method == "GET" and _READ.fullmatch(scope["path"]))
-                   or (request.method == "POST" and _WRITE.fullmatch(scope["path"])))
+                   or (request.method == "POST" and _WRITE.fullmatch(scope["path"]))
+                   or (request.method in {"PATCH", "DELETE"} and _MANAGE_AGENT.fullmatch(scope["path"])))
         if not allowed or request.headers.get("authorization") or COOKIE not in request.cookies:
             return await self.app(scope, receive, send)
         try:

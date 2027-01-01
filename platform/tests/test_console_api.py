@@ -25,7 +25,7 @@ from dxscale.db.models import (
     Session,
     Tenant,
 )
-from dxscale.services import auth, console, runs
+from dxscale.services import auth, console, registry, runs
 from dxscale.services.auth import hash_key
 
 READ_PATHS = [
@@ -52,6 +52,7 @@ async def client(tmp_path, monkeypatch):
     factory = async_sessionmaker(engine, expire_on_commit=False)
     monkeypatch.setattr(auth, "get_session_factory", lambda: factory)
     monkeypatch.setattr(console, "get_session_factory", lambda: factory)
+    monkeypatch.setattr(registry, "get_session_factory", lambda: factory)
     monkeypatch.setattr(runs, "get_session_factory", lambda: factory)
     async with factory() as db, db.begin():
         db.add_all([
@@ -142,6 +143,33 @@ async def test_overview_has_tenant_money_counts_states_and_chronological_recent_
     other = (await client.get("/v1/console/overview", headers=headers("foreign"))).json()
     assert other["counts"] == dict.fromkeys(("agents", "versions", "sessions", "runs"), 1)
     assert other["run_states"] == {**dict.fromkeys(console.STATES, 0), "completed": 1}
+
+
+async def test_deployer_can_rename_and_archive_an_agent_without_losing_runs(client):
+    path = "/v1/agents/a2"
+    deployer = headers("deployer")
+    assert (await client.patch(path, json={"name": "Other"}, headers=headers())).status_code == 403
+    assert (await client.delete(path, headers=headers("foreign"))).status_code == 404
+    assert (await client.patch(path, json={"name": "Beta"}, headers=deployer)).status_code == 409
+    updated = await client.patch(path, json={"name": "Alpha-renamed"}, headers=deployer)
+    assert updated.status_code == 200
+    assert (await client.get(path, headers=headers())).json() == {
+        "id": "a2", "name": "Alpha-renamed", "version_count": 2,
+    }
+
+    assert (await client.delete(path, headers=deployer)).status_code == 204
+    assert (await client.delete(path, headers=deployer)).status_code == 204
+    assert (await client.get(path, headers=headers())).status_code == 404
+    assert (await client.get(path + "/versions", headers=headers())).status_code == 404
+    page = await client.get("/v1/agents", params={"q": "Alpha-renamed"}, headers=headers())
+    assert page.json()["items"] == []
+    admission = await client.post(
+        "/v1/sessions/s5/runs", json={"agent_version_id": "v2", "task": "test"},
+        headers={**headers("runner"), "Idempotency-Key": "archived-agent-run"},
+    )
+    assert admission.status_code == 404
+    history = await client.get("/v1/console/runs/r3", headers=headers())
+    assert history.json()["status"] == "completed"
 
 
 @pytest.mark.parametrize("path,ids", [

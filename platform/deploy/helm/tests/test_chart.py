@@ -15,7 +15,7 @@ ENGINE_DIGEST = f"sha256:{'1' * 64}"
 SAMPLE_IMAGE = f"registry.example.com/dxscale/sample@sha256:{'2' * 64}"
 ENGINE_NAMESPACE = "engine"
 SANDBOX_NAMESPACE = "dxscale-sandbox"
-REVISION = "023faa0f1acb"
+REVISION = "b147d451a524"
 
 
 def helm(subcommand, *overrides, kube_version="1.31.0", namespace=ENGINE_NAMESPACE):
@@ -148,7 +148,38 @@ class ChartTest(unittest.TestCase):
         env = env_by_name(pod["containers"][0])
         self.assertEqual(env["DXSCALE_EXECUTION_BACKEND"]["value"], "kubernetes")
         self.assertEqual(env["DXSCALE_KUBERNETES_NAMESPACE"]["value"], SANDBOX_NAMESPACE)
+        self.assertEqual(env["DXSCALE_KUBERNETES_MAX_TIMEOUT_SECONDS"]["value"], "120")
         self.assertEqual(env["DXSCALE_EXECUTION_STATE_ROOT"]["value"], "/var/lib/dxscale/execution")
+
+    def test_worker_timeout_is_bounded_and_configurable(self):
+        for value, expected in (("600", "600"), ("null", "120")):
+            docs = self.render("--set-json", f"execution.maxTimeoutSeconds={value}")
+            worker = docs["Deployment", "test-release-worker"]
+            env = env_by_name(worker["spec"]["template"]["spec"]["containers"][0])
+            self.assertEqual(env["DXSCALE_KUBERNETES_MAX_TIMEOUT_SECONDS"]["value"], expected)
+        for value in (0, 3601):
+            self.assertNotEqual(helm("template", "--set", f"execution.maxTimeoutSeconds={value}").returncode, 0)
+
+    def test_custom_images_and_openrouter_reference(self):
+        image = "registry.example.com/agent@sha256:" + "3" * 64
+        grant = {
+            "image": image, "tenant_id": "workspace", "entrypoint": ["python", "/app/agent.py"],
+            "secret_name": "openrouter", "model": "vendor/model:free",
+        }
+        docs = self.render(
+            "--set-string", "execution.sampleImage=", "--set-json", f"execution.approvedImages={json.dumps([image])}",
+            "--set-json", f"execution.openRouter={json.dumps(grant)}",
+        )
+        for role in ("api", "worker"):
+            container, = docs["Deployment", f"test-release-{role}"]["spec"]["template"]["spec"]["containers"]
+            env = env_by_name(container)
+            self.assertEqual(json.loads(env["DXSCALE_APPROVED_AGENT_IMAGES"]["value"]), [image])
+            self.assertEqual(env["DXSCALE_CONSOLE_SAMPLE_IMAGE"]["value"], "")
+            if role == "worker":
+                self.assertEqual(json.loads(env["DXSCALE_KUBERNETES_OPENROUTER"]["value"]), grant)
+            else:
+                self.assertNotIn("DXSCALE_KUBERNETES_OPENROUTER", env)
+        self.assertNotEqual(helm("template", "--set-json", f"execution.openRouter={json.dumps(grant)}").returncode, 0)
 
     def test_ingress_targets_service_with_tls(self):
         manifest = self.render()

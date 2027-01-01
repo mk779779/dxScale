@@ -46,7 +46,7 @@ def _agent_query(tenant_id):
     count = select(func.count()).where(
         AgentVersion.tenant_id == tenant_id, AgentVersion.agent_id == Agent.id
     ).correlate(Agent).scalar_subquery()
-    return select(Agent, count).where(Agent.tenant_id == tenant_id)
+    return select(Agent, count).where(Agent.tenant_id == tenant_id, Agent.archived.is_(False))
 
 
 def _agent(row):
@@ -87,7 +87,9 @@ def _version(row):
 
 async def list_versions(tenant_id, agent_id, *, limit=25, after=None):
     async with get_session_factory()() as db:
-        await _resource(db, Agent, tenant_id, agent_id)
+        agent = await _resource(db, Agent, tenant_id, agent_id)
+        if agent.archived:
+            raise ServiceError(404, "not_found", "Resource not found")
         query = select(AgentVersion).where(
             AgentVersion.tenant_id == tenant_id, AgentVersion.agent_id == agent_id
         )
@@ -235,9 +237,10 @@ async def overview(principal: Principal):
         counts = {}
         for name, model in (("agents", Agent), ("versions", AgentVersion),
                             ("sessions", Session), ("runs", Run)):
-            counts[name] = await db.scalar(
-                select(func.count()).select_from(model).where(model.tenant_id == tenant_id)
-            )
+            count = select(func.count()).select_from(model).where(model.tenant_id == tenant_id)
+            if model is Agent:
+                count = count.where(Agent.archived.is_(False))
+            counts[name] = await db.scalar(count)
         states = dict((await db.execute(
             select(Run.status, func.count()).where(Run.tenant_id == tenant_id).group_by(Run.status)
         )).all())

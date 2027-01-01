@@ -1,4 +1,4 @@
-"""Namespace-scoped Kubernetes execution for the provider-free LangGraph sample."""
+"""Namespace-scoped Kubernetes execution for approved Python agents."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from typing import Protocol
 from uuid import uuid4
 
 import httpx
-from pydantic import TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 
 from dxscale.contracts.execution import (
     ExecutionEvent,
@@ -22,20 +22,45 @@ from dxscale.contracts.execution import (
     ExecutionResult,
     PublishedImage,
     RunReference,
+    parse_execution_result,
 )
+from dxscale.contracts.source_build import PYTHON_SOURCE_EXECUTABLES, valid_source_entrypoint_args
 from dxscale.execution.kubernetes_sample import MESSAGE_LIMIT
 from dxscale.execution.state import ExecutionState, RecoveryRequired, atomic_json, identity
 
 SAMPLE_BOOTSTRAP = Path(__file__).with_name("kubernetes_sample.py").read_text(encoding="utf-8")
 IDENTITY_LABEL = "dxscale.io/execution"
 CLAIM_ANNOTATION = "dxscale.io/launch-claim"
+OPENROUTER_LABEL = "dxscale.io/openrouter"
 SAMPLE_CONTAINER = "sample"
 TTL_SECONDS = 600
+DEFAULT_MAX_TIMEOUT_SECONDS = 120
+MAX_TIMEOUT_SECONDS = 3600
 API_LIMIT = 1024 * 1024
+TASK_LIMIT = 8 * 1024
+DNS_NAME = r"^[a-z0-9](?:[-a-z0-9.]{0,251}[a-z0-9])?$"
 
 
 class KubernetesError(RuntimeError):
     pass
+
+
+class OpenRouterBinding(BaseModel):
+    """Operator-owned reference to one Secret and one trusted workload."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    image: PublishedImage
+    tenant_id: str = Field(min_length=1, max_length=128)
+    entrypoint: list[str]
+    secret_name: str = Field(pattern=DNS_NAME)
+    model: str = Field(pattern=r"^[a-z0-9_-]+/[a-zA-Z0-9_.-]+:free$", max_length=128)
+
+    @field_validator("entrypoint")
+    @classmethod
+    def valid_entrypoint(cls, value):
+        if not valid_source_entrypoint_args(value) or value[0] not in PYTHON_SOURCE_EXECUTABLES:
+            raise ValueError("unsupported_kubernetes_entrypoint")
+        return value
 
 
 class KubernetesRequest(Protocol):
@@ -84,12 +109,28 @@ class InClusterAPI:
 
 
 class KubernetesConnector(ExecutionState):
-    def __init__(self, state_root: Path, namespace: str, image: str, request: KubernetesRequest):
+    def __init__(
+        self, state_root: Path, namespace: str, image: str | None, request: KubernetesRequest,
+        *, approved_images: list[str] | None = None, image_pull_secrets: list[str] | None = None,
+        openrouter: OpenRouterBinding | None = None,
+        max_timeout_seconds: int = DEFAULT_MAX_TIMEOUT_SECONDS,
+    ):
         super().__init__(state_root)
         if not re.fullmatch(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?", namespace):
             raise ValueError("invalid_kubernetes_namespace")
+        if not 1 <= max_timeout_seconds <= MAX_TIMEOUT_SECONDS:
+            raise ValueError("invalid_kubernetes_max_timeout_seconds")
         self.namespace = namespace
-        self.image = TypeAdapter(PublishedImage).validate_python(image)
+        self.max_timeout_seconds = max_timeout_seconds
+        adapter = TypeAdapter(PublishedImage)
+        self.sample_image = adapter.validate_python(image) if image else None
+        self.approved_images = frozenset(adapter.validate_python(item) for item in approved_images or [])
+        self.image_pull_secrets = image_pull_secrets or []
+        self.openrouter = openrouter
+        if any(not re.fullmatch(DNS_NAME, item) for item in self.image_pull_secrets):
+            raise ValueError("kubernetes_invalid_image_pull_secret")
+        if openrouter and (openrouter.image == self.sample_image or openrouter.image not in self.approved_images):
+            raise ValueError("kubernetes_openrouter_requires_custom_approved_image")
         self.api = request
         self.jobs = f"/apis/batch/v1/namespaces/{namespace}/jobs"
         self.pods = f"/api/v1/namespaces/{namespace}/pods"
@@ -143,15 +184,8 @@ class KubernetesConnector(ExecutionState):
         except (OSError, KubernetesError):
             return True
 
-    def _sample_payload(self, request: ExecutionRequest, credentials: dict[str, str]) -> str:
-        if (
-            request.image != self.image
-            or request.entrypoint != ["python", "/opt/agent/agent.py"]
-            or credentials
-            or request.allowed_tools
-            or request.sdk_session_id is not None
-            or request.completed_run_authority is not None
-        ):
+    def _sample_payload(self, request: ExecutionRequest) -> str:
+        if request.entrypoint != ["python", "/opt/agent/agent.py"]:
             raise ValueError("kubernetes_sample_scope_required")
         if len(request.task) > 1024:
             raise ValueError("kubernetes_sample_task_too_large")
@@ -167,7 +201,32 @@ class KubernetesConnector(ExecutionState):
         payload = {"run_id": request.run_id, "task": json.dumps(task)}
         return base64.b64encode(json.dumps(payload).encode()).decode()
 
-    def _job(self, request: ExecutionRequest, payload: str, claim: str, remaining: int) -> dict:
+    def _payload(self, request: ExecutionRequest, credentials: dict[str, str]) -> tuple[str, bool]:
+        if (
+            credentials or request.allowed_tools or request.sdk_session_id is not None
+            or request.completed_run_authority is not None
+        ):
+            raise ValueError("unsupported_kubernetes_runtime_authority")
+        if request.image == self.sample_image:
+            return self._sample_payload(request), False
+        if request.image not in self.approved_images:
+            raise ValueError("kubernetes_image_not_approved")
+        if (
+            not valid_source_entrypoint_args(request.entrypoint)
+            or request.entrypoint[0] not in PYTHON_SOURCE_EXECUTABLES
+        ):
+            raise ValueError("unsupported_kubernetes_entrypoint")
+        if len(request.task.encode()) > TASK_LIMIT:
+            raise ValueError("kubernetes_task_too_large")
+        provider = self.openrouter is not None and self.openrouter.image == request.image
+        if provider and (
+            self.openrouter.tenant_id != request.tenant_id or self.openrouter.entrypoint != request.entrypoint
+        ):
+            raise ValueError("kubernetes_openrouter_scope_mismatch")
+        payload = {"run_id": request.run_id, "task": request.task, "entrypoint": request.entrypoint}
+        return base64.b64encode(json.dumps(payload).encode()).decode(), provider
+
+    def _job(self, request: ExecutionRequest, payload: str, claim: str, remaining: int, provider: bool) -> dict:
         name = identity(request.tenant_id, request.run_id)
         limits = request.limits
         resources = {
@@ -186,6 +245,19 @@ class KubernetesConnector(ExecutionState):
         }
         mounts = {"workspace": "/workspace", "request": "/run/dxscale", "tmp": "/tmp"}
         labels = {IDENTITY_LABEL: name}
+        environment = [
+            {"name": "DXSCALE_SAMPLE_REQUEST", "value": payload},
+            {"name": "HOME", "value": "/workspace"},
+            {"name": "PYTHONDONTWRITEBYTECODE", "value": "1"},
+        ]
+        if provider and self.openrouter is not None:
+            labels[OPENROUTER_LABEL] = "enabled"
+            environment.extend([
+                {"name": "OPENROUTER_API_KEY", "valueFrom": {"secretKeyRef": {
+                    "name": self.openrouter.secret_name, "key": "api-key",
+                }}},
+                {"name": "OPENROUTER_MODEL", "value": self.openrouter.model},
+            ])
         return {
             "apiVersion": "batch/v1",
             "kind": "Job",
@@ -225,21 +297,18 @@ class KubernetesConnector(ExecutionState):
                         "restartPolicy": "Never",
                         "terminationGracePeriodSeconds": 5,
                         "serviceAccountName": "default",
+                        "imagePullSecrets": [{"name": secret} for secret in self.image_pull_secrets],
                         "automountServiceAccountToken": False,
                         "enableServiceLinks": False,
                         "securityContext": sandbox,
                         "containers": [
                             {
                                 "name": SAMPLE_CONTAINER,
-                                "image": self.image,
+                                "image": request.image,
                                 "imagePullPolicy": "IfNotPresent",
-                                "command": ["python", "-c", SAMPLE_BOOTSTRAP],
+                                "command": [request.entrypoint[0], "-c", SAMPLE_BOOTSTRAP],
                                 "workingDir": "/workspace",
-                                "env": [
-                                    {"name": "DXSCALE_SAMPLE_REQUEST", "value": payload},
-                                    {"name": "HOME", "value": "/workspace"},
-                                    {"name": "PYTHONDONTWRITEBYTECODE", "value": "1"},
-                                ],
+                                "env": environment,
                                 "resources": {"requests": resources, "limits": resources},
                                 "terminationMessagePolicy": "File",
                                 "securityContext": {
@@ -263,7 +332,7 @@ class KubernetesConnector(ExecutionState):
         }
 
     async def ensure_started(self, request: ExecutionRequest, credentials: dict[str, str]) -> None:
-        payload = self._sample_payload(request, credentials)
+        payload, provider = self._payload(request, credentials)
         intent = self._intent(request)
         if intent is not None:
             job = await self._owned_job(request, intent)
@@ -273,13 +342,13 @@ class KubernetesConnector(ExecutionState):
             now = time.time()
             deadline = min(
                 request.deadline_at.timestamp() if request.deadline_at else math.inf,
-                now + min(request.limits.timeout_seconds, 120),
+                now + min(request.limits.timeout_seconds, self.max_timeout_seconds),
             )
             remaining = math.floor(deadline - now)
             if remaining <= 0:
-                raise ValueError("kubernetes_sample_deadline_expired")
+                raise ValueError("kubernetes_deadline_expired")
             intent = {"deadline": deadline, "claim": uuid4().hex}
-            manifest = self._job(request, payload, intent["claim"], remaining)
+            manifest = self._job(request, payload, intent["claim"], remaining, provider)
             # The durable marker precedes the only create attempt. If the
             # response was lost, recover by matching the Job's name and claim.
             atomic_json(self._journal(request), intent)
@@ -353,7 +422,7 @@ class KubernetesConnector(ExecutionState):
             event.schema_version != 1 or event.event_key.startswith("platform:") for event in events
         ):
             raise ValueError("kubernetes_sample_event_invalid")
-        result = ExecutionResult.model_validate(payload["result"])
+        result = parse_execution_result(json.dumps(payload["result"]).encode())
         if result.cost_usd != 0 or result.sdk_session_id is not None:
             raise ValueError("kubernetes_sample_result_scope")
         return events, result
@@ -397,7 +466,7 @@ class KubernetesConnector(ExecutionState):
         raise KubernetesError("kubernetes_job_deletion_unconfirmed")
 
     async def erase_credentials(self, reference: RunReference) -> None:
-        # Sample Jobs never receive credentials.
+        # Kubernetes projects the referenced Secret into the ephemeral Job only.
         pass
 
     async def finalize(self, request: ExecutionRequest) -> None:

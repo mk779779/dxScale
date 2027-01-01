@@ -12,10 +12,14 @@ from pydantic import ValidationError
 
 from .agent_check import check_agent
 from .client import APIError, Client
+from .kubernetes import cluster
 from .manifest import Manifest
+from .source import build
 
 app = typer.Typer(no_args_is_help=True, help="Deploy and operate approved dxScale agents.")
 app.command(name="check-agent")(check_agent)
+app.command()(build)
+app.add_typer(cluster, name="cluster")
 
 
 @app.callback()
@@ -82,6 +86,43 @@ def session(ctx: typer.Context):
     """Create a tenant-scoped conversation session."""
     with connection(ctx) as client:
         emit(client.request("POST", "v1/sessions", body={}))
+
+
+@app.command()
+def agents(ctx: typer.Context, query: Annotated[str | None, typer.Option("--query", "-q")] = None):
+    """List this workspace's deployed agents."""
+    with connection(ctx) as client:
+        params = {"q": query} if query is not None else None
+        while True:
+            page = client.request("GET", "v1/agents", params=params)
+            for agent in page["items"]:
+                emit(agent)
+            if not page.get("next_cursor"):
+                break
+            params = {**(params or {}), "after": page["next_cursor"]}
+
+
+@app.command()
+def agent(ctx: typer.Context, agent_id: str):
+    """Read a deployed agent in this workspace."""
+    with connection(ctx) as client:
+        emit(client.request("GET", f"v1/agents/{resource_id(agent_id)}"))
+
+
+@app.command()
+def rename_agent(ctx: typer.Context, agent_id: str, name: str):
+    """Rename an agent while keeping its deployed versions."""
+    with connection(ctx) as client:
+        emit(client.request("PATCH", f"v1/agents/{resource_id(agent_id)}", body={"name": name}))
+
+
+@app.command()
+def delete_agent(ctx: typer.Context, agent_id: str):
+    """Archive an agent and preserve its existing run history."""
+    agent_id = resource_id(agent_id)
+    with connection(ctx) as client:
+        client.request("DELETE", f"v1/agents/{agent_id}")
+    emit({"id": agent_id, "archived": True})
 
 
 @app.command()

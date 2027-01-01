@@ -109,7 +109,7 @@ export async function request<T>(
         : undefined,
     );
   }
-  return response.json();
+  return response.status === 204 ? (undefined as T) : response.json();
 }
 export type ExecutionEvent = {
   sequence: number;

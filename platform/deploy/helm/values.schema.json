@@ -31,7 +31,7 @@
       "additionalProperties": false,
       "required": ["revision", "activeDeadlineSeconds", "resources"],
       "properties": {
-        "revision": { "const": "023faa0f1acb" },
+        "revision": { "const": "b147d451a524" },
         "activeDeadlineSeconds": { "type": "integer", "minimum": 30, "maximum": 600 },
         "resources": { "$ref": "#/definitions/resources" }
       }
@@ -81,11 +81,29 @@
     "execution": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["sampleImage"],
+      "required": ["sampleImage", "approvedImages", "imagePullSecrets"],
       "properties": {
         "sampleImage": {
-          "type": "string",
-          "pattern": "^([a-z0-9.-]+(:[0-9]+)?/)?[a-z0-9]+([._-]+[a-z0-9]+)*(/[a-z0-9]+([._-]+[a-z0-9]+)*)*@sha256:[0-9a-f]{64}$"
+          "anyOf": [{ "const": "" }, { "$ref": "#/definitions/publishedImage" }]
+        },
+        "approvedImages": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/definitions/publishedImage" } },
+        "imagePullSecrets": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/definitions/dnsSubdomain" } },
+        "maxTimeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 3600 },
+        "openRouter": {
+          "type": ["null", "object"],
+          "additionalProperties": false,
+          "required": ["image", "tenant_id", "entrypoint", "secret_name", "model"],
+          "properties": {
+            "image": { "$ref": "#/definitions/publishedImage" },
+            "tenant_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "entrypoint": {
+              "type": "array", "minItems": 2, "maxItems": 16,
+              "items": [{ "enum": ["python", "python3"] }],
+              "additionalItems": { "type": "string", "minLength": 1, "maxLength": 256 }
+            },
+            "secret_name": { "$ref": "#/definitions/dnsSubdomain" },
+            "model": { "type": "string", "maxLength": 128, "pattern": "^[a-z0-9_-]+/[a-zA-Z0-9_.-]+:free$" }
+          }
         }
       }
     },
@@ -135,6 +153,11 @@
     }
   },
   "definitions": {
+    "publishedImage": {
+      "type": "string",
+      "maxLength": 512,
+      "pattern": "^([a-z0-9.-]+(:[0-9]+)?/)?[a-z0-9]+([._-]+[a-z0-9]+)*(/[a-z0-9]+([._-]+[a-z0-9]+)*)*@sha256:[0-9a-f]{64}$"
+    },
     "dnsLabel": {
       "type": "string",
       "maxLength": 63,

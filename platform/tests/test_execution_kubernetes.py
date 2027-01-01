@@ -1,16 +1,23 @@
 import base64
 import copy
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
 import pytest
 
 from dxscale.contracts.execution import ExecutionLimits, ExecutionRequest, RunReference
-from dxscale.execution.kubernetes import InClusterAPI, KubernetesConnector, KubernetesError
+from dxscale.execution.kubernetes import (
+    InClusterAPI,
+    KubernetesConnector,
+    KubernetesError,
+    OpenRouterBinding,
+)
 from dxscale.execution.state import RecoveryRequired, identity
 
 IMAGE = "repo/sample@sha256:" + "a" * 64
+CUSTOM_IMAGE = "repo/agent@sha256:" + "b" * 64
 NAMESPACE = "test-sandbox"
 UID = "test-job-uid"
 
@@ -75,6 +82,69 @@ class ControlPlane:
 
 def make_connector(tmp_path, api):
     return KubernetesConnector(tmp_path / "state", NAMESPACE, IMAGE, api)
+
+
+@pytest.mark.parametrize(
+    ("operator_limit", "requested", "remaining", "expected"),
+    [(None, 900, 800, 120), (600, 900, 800, 600), (600, 420, 800, 420), (600, 900, 300, 300)],
+)
+async def test_job_deadline_respects_operator_run_and_absolute_limits(
+    tmp_path, sample, monkeypatch, operator_limit, requested, remaining, expected,
+):
+    now = 1_800_000_000
+    monkeypatch.setattr("dxscale.execution.kubernetes.time.time", lambda: now)
+    api = ControlPlane()
+    options = {} if operator_limit is None else {"max_timeout_seconds": operator_limit}
+    connector = KubernetesConnector(tmp_path, NAMESPACE, IMAGE, api, **options)
+    request = sample.model_copy(update={
+        "limits": sample.limits.model_copy(update={"timeout_seconds": requested}),
+        "deadline_at": datetime.fromtimestamp(now + remaining, UTC),
+    })
+    await connector.ensure_started(request, {})
+    assert api.job["spec"]["activeDeadlineSeconds"] == expected
+    assert connector.deadline(request) == now + expected
+
+
+async def test_custom_job_uses_pinned_image_and_safe_runtime_input(tmp_path, sample):
+    api = ControlPlane()
+    request = sample.model_copy(update={"image": CUSTOM_IMAGE, "entrypoint": ["python3", "/app/custom.py"],
+                                        "task": "Ask about $(SECRET)"})
+    connector = KubernetesConnector(tmp_path, NAMESPACE, None, api, approved_images=[CUSTOM_IMAGE],
+                                    image_pull_secrets=["registry-creds"])
+    await connector.ensure_started(request, {})
+    pod = api.job["spec"]["template"]["spec"]
+    container, = pod["containers"]
+    assert pod["imagePullSecrets"] == [{"name": "registry-creds"}]
+    assert pod["automountServiceAccountToken"] is False
+    assert container["image"] == CUSTOM_IMAGE
+    assert container["command"][:2] == ["python3", "-c"]
+    env = {item["name"]: item["value"] for item in container["env"]}
+    assert json.loads(base64.b64decode(env["DXSCALE_SAMPLE_REQUEST"])) == {
+        "run_id": request.run_id, "task": request.task, "entrypoint": request.entrypoint,
+    }
+    assert "OPENROUTER_API_KEY" not in env
+    assert request.workspace_key not in json.dumps(api.job)
+
+
+async def test_openrouter_job_uses_secret_ref_only_for_bound_workspace_and_entrypoint(tmp_path, sample):
+    binding = OpenRouterBinding(image=CUSTOM_IMAGE, tenant_id=sample.tenant_id, entrypoint=sample.entrypoint,
+                                model="vendor/model:free", secret_name="provider-key")
+    api = ControlPlane()
+    connector = KubernetesConnector(tmp_path, NAMESPACE, IMAGE, api, approved_images=[CUSTOM_IMAGE],
+                                    openrouter=binding)
+    request = sample.model_copy(update={"image": CUSTOM_IMAGE})
+    for mismatch in ({"tenant_id": "another"}, {"entrypoint": ["python", "-c", "print(1)"]}):
+        with pytest.raises(ValueError, match="kubernetes_openrouter_scope_mismatch"):
+            await connector.ensure_started(request.model_copy(update=mismatch), {})
+    assert api.creates == 0
+    await connector.ensure_started(request, {})
+    template = api.job["spec"]["template"]
+    assert template["metadata"]["labels"]["dxscale.io/openrouter"] == "enabled"
+    env = {item["name"]: item for item in template["spec"]["containers"][0]["env"]}
+    assert env["OPENROUTER_API_KEY"] == {
+        "name": "OPENROUTER_API_KEY", "valueFrom": {"secretKeyRef": {"name": "provider-key", "key": "api-key"}},
+    }
+    assert env["OPENROUTER_MODEL"]["value"] == "vendor/model:free"
 
 
 async def test_job_spec_scope_and_reattachment(tmp_path, sample):

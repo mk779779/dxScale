@@ -1,6 +1,15 @@
 {{- if eq .Values.worker.namespace .Release.Namespace -}}
 {{- fail "worker.namespace must be a separate, dedicated sandbox namespace" -}}
 {{- end -}}
+{{- $execution := .Values.execution -}}
+{{- if not (or $execution.sampleImage $execution.approvedImages) -}}
+{{- fail "execution needs a sampleImage or at least one approvedImages entry" -}}
+{{- end -}}
+{{- with $execution.openRouter -}}
+{{- if or (eq .image $execution.sampleImage) (not (has .image $execution.approvedImages)) -}}
+{{- fail "execution.openRouter.image must be a custom image in execution.approvedImages" -}}
+{{- end -}}
+{{- end -}}
 {{- if or (eq .Values.worker.namespace "default") (hasPrefix "kube-" .Values.worker.namespace) -}}
 {{- fail "worker.namespace must be dedicated to dxScale execution" -}}
 {{- end -}}

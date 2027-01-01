@@ -20,6 +20,7 @@
 !migrations/env.py
 !migrations/script.py.mako
 !migrations/versions/023faa0f1acb_initial_metadata.py
+!migrations/versions/b147d451a524_archive_agents.py
 !pyproject.toml
 !release-licenses/LICENSE
 !release-licenses/THIRD_PARTY_NOTICES.md
@@ -39,8 +40,10 @@
 !src/dxscale/cli/__init__.py
 !src/dxscale/cli/agent_check.py
 !src/dxscale/cli/client.py
+!src/dxscale/cli/kubernetes.py
 !src/dxscale/cli/main.py
 !src/dxscale/cli/manifest.py
+!src/dxscale/cli/source.py
 !src/dxscale/contracts/__init__.py
 !src/dxscale/contracts/capabilities.py
 !src/dxscale/contracts/execution.py
