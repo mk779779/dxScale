@@ -1,8 +1,9 @@
-"""Offline checks for the managed source layout and saved execution samples."""
+"""Offline checks for LangGraph and Mastra source inputs and saved run samples."""
 
 import ast
 import json
 import math
+import re
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 from typing import Annotated
@@ -29,8 +30,12 @@ from dxscale.contracts.source_build import (
 
 MAX_REQUEST_SAMPLE_BYTES = 8 * 1024 * 1024
 MAX_STARTER_SOURCE_BYTES = 1024 * 1024
+MAX_NPM_MANIFEST_BYTES = 1024 * 1024
+MAX_NPM_LOCK_BYTES = 8 * 1024 * 1024
 SELF_HOSTED_SOURCE_ROOT = PurePosixPath("/opt/agent")
 LANGGRAPH_SOURCE_ROOTS = (PurePosixPath("/app"), SELF_HOSTED_SOURCE_ROOT)
+MASTRA_ENTRYPOINT = ["node", "/opt/agent/dist/main.js"]
+EXACT_NPM_VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 
 
 class CheckError(ValueError):
@@ -153,6 +158,69 @@ def _langgraph_lock(root: Path) -> bytes:
     return lock
 
 
+def _json_object(raw: bytes, label: str) -> dict:
+    value = _decode_json(raw, label)
+    if not isinstance(value, dict):
+        raise CheckError(f"{label} must contain a JSON object")
+    return value
+
+
+def _mastra_source_entrypoint(root: Path, args: list[str]) -> None:
+    if args != MASTRA_ENTRYPOINT:
+        raise CheckError("request.json Mastra entrypoint must be node /opt/agent/dist/main.js")
+    source = _file(root, "src/main.ts", entrypoint=True)
+    if not _read(source, MAX_STARTER_SOURCE_BYTES).strip():
+        raise CheckError("request.json entrypoint source (src/main.ts) is empty")
+
+
+def _mastra_lock(root: Path) -> bytes:
+    shrinkwrap = root / "npm-shrinkwrap.json"
+    if shrinkwrap.exists() or shrinkwrap.is_symlink():
+        raise CheckError("remove npm-shrinkwrap.json so npm uses package-lock.json")
+
+    manifest = _json_object(
+        _read(_file(root, "package.json"), MAX_NPM_MANIFEST_BYTES), "package.json",
+    )
+    lock = _read(_file(root, "package-lock.json"), MAX_NPM_LOCK_BYTES)
+    locked = _json_object(lock, "package-lock.json")
+    if type(locked.get("lockfileVersion")) is not int or locked["lockfileVersion"] != 3:
+        raise CheckError("package-lock.json must use lockfileVersion 3")
+    packages = locked.get("packages")
+    lock_root = packages.get("") if isinstance(packages, dict) else None
+    if not isinstance(lock_root, dict):
+        raise CheckError('package-lock.json must contain the root package at packages[""]')
+    for field in ("name", "version"):
+        value = manifest.get(field)
+        if (
+            not isinstance(value, str) or not value
+            or locked.get(field) != value or lock_root.get(field) != value
+        ):
+            raise CheckError(f"package-lock.json root {field} must match package.json")
+
+    engines = manifest.get("engines")
+    node_version = engines.get("node") if isinstance(engines, dict) else None
+    if not isinstance(node_version, str) or not EXACT_NPM_VERSION.fullmatch(node_version):
+        raise CheckError("package.json engines.node must pin an exact Node version")
+    if _read(_file(root, ".node-version"), 256).strip() != node_version.encode("ascii"):
+        raise CheckError(".node-version must match package.json engines.node")
+    if lock_root.get("engines") != engines:
+        raise CheckError("package-lock.json root engines must match package.json")
+
+    for field in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies"):
+        direct = manifest.get(field, {})
+        if not isinstance(direct, dict) or direct != lock_root.get(field, {}):
+            raise CheckError(f"package-lock.json root {field} must match package.json")
+        for name, version in direct.items():
+            if not isinstance(version, str) or not EXACT_NPM_VERSION.fullmatch(version):
+                raise CheckError(f"package.json {field} must pin exact stable npm versions")
+            installed = packages.get(f"node_modules/{name}")
+            if not isinstance(installed, dict) or installed.get("version") != version:
+                raise CheckError(f"package-lock.json installed versions must match package.json {field}")
+    if "@mastra/core" not in manifest.get("dependencies", {}):
+        raise CheckError("package.json dependencies must include @mastra/core")
+    return lock
+
+
 def _sample_request(samples: Path) -> ExecutionRequest:
     raw = _read(_file(samples, "request.json"), MAX_REQUEST_SAMPLE_BYTES)
     try:
@@ -212,16 +280,22 @@ def check_agent(
         help="Require a nonempty wheels/ directory for LangGraph",
     )] = False,
 ) -> None:
-    """Check local LangGraph build inputs and saved run samples without running the agent."""
-    report = {"status": "passed", "framework": "langgraph"}
+    """Check local LangGraph or Mastra inputs and samples without running the agent."""
     try:
         request = _sample_request(samples)
-        _source_entrypoint(project, request.entrypoint)
-        lock = _langgraph_lock(project)
-        staged = _wheelhouse_staged(project)
-        if require_staged_wheels and not staged:
-            raise CheckError("stage the target-compatible wheels in wheels/ before checking")
-        report["wheelhouse_staged"] = staged
+        if request.entrypoint[:1] == ["node"]:
+            if require_staged_wheels:
+                raise CheckError("--require-staged-wheels applies only to LangGraph projects")
+            _mastra_source_entrypoint(project, request.entrypoint)
+            lock = _mastra_lock(project)
+            report = {"status": "passed", "framework": "mastra"}
+        else:
+            _source_entrypoint(project, request.entrypoint)
+            lock = _langgraph_lock(project)
+            staged = _wheelhouse_staged(project)
+            if require_staged_wheels and not staged:
+                raise CheckError("stage the target-compatible wheels in wheels/ before checking")
+            report = {"status": "passed", "framework": "langgraph", "wheelhouse_staged": staged}
         _sample_result(samples)
         report["events_checked"] = _sample_events(samples)
     except CheckError as exc:
