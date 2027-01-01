@@ -2,17 +2,23 @@ import { createHash } from 'node:crypto';
 import { lstat, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { PROMPT_CALL_ID, promptRequestSchema, runPrompt, type BrokerTransport } from './prompt.js';
 import { CALL_ID, TOOL_NAME, runReverseText, taskSchema } from './reverse-text.js';
 
-const requestPath = process.env.DXSCALE_EXAMPLE_REQUEST ?? '/run/dxscale/request.json';
-const workspacePath = process.env.DXSCALE_EXAMPLE_WORKSPACE ?? '/workspace';
-const requestSchema = z.object({ run_id: z.string().min(1), task: z.unknown() });
+const requestSchema = z.object({
+  tenant_id: z.unknown(),
+  run_id: z.string().min(1),
+  task: z.unknown(),
+  agent_version_id: z.unknown(),
+  image: z.unknown(),
+});
 const newFile = { flag: 'wx', flush: true, mode: 0o600 } as const;
 
-type FailureCode = 'invalid_task' | 'tool_execution_failed';
+type FailureCode = 'invalid_task' | 'tool_execution_failed' | 'model_execution_failed';
+type WorkloadResult = { text: string; tool: typeof TOOL_NAME } | Awaited<ReturnType<typeof runPrompt>>;
 type TerminalResult = { cost_usd: 0 } & (
   { status: 'failed'; error_code: FailureCode } |
-  { status: 'completed'; result: { text: string; tool: typeof TOOL_NAME } }
+  { status: 'completed'; result: WorkloadResult }
 );
 
 function jsonOrUndefined(text: string): unknown {
@@ -43,7 +49,63 @@ async function publishResult(directory: string, result: TerminalResult) {
   await rename(pending, join(directory, 'result.json'));
 }
 
-async function main(): Promise<number> {
+async function fail(directory: string, error_code: FailureCode) {
+  await publishResult(directory, { status: 'failed', cost_usd: 0, error_code });
+  return 1;
+}
+
+async function complete(
+  directory: string,
+  eventKey: string,
+  type: 'tool.completed' | 'model.completed',
+  payload: Record<string, unknown>,
+  result: WorkloadResult,
+) {
+  const event = { schema_version: 1, event_key: eventKey, type, payload };
+  await writeFile(join(directory, 'events.jsonl'), JSON.stringify(event) + '\n', newFile);
+  await publishResult(directory, { status: 'completed', cost_usd: 0, result });
+  return 0;
+}
+
+async function executeToolTask(directory: string, input: unknown) {
+  const task = taskSchema.safeParse(typeof input === 'string' ? jsonOrUndefined(input) : undefined);
+  if (!task.success) return fail(directory, 'invalid_task');
+
+  let output;
+  try {
+    output = await runReverseText(task.data);
+  } catch {
+    return fail(directory, 'tool_execution_failed');
+  }
+  return complete(directory, `mastra:${CALL_ID}`, 'tool.completed',
+    { tool: TOOL_NAME, call_id: CALL_ID },
+    { text: output.text, tool: TOOL_NAME },
+  );
+}
+
+async function executePromptTask(directory: string, input: unknown, transport?: BrokerTransport) {
+  const request = promptRequestSchema.safeParse(input);
+  if (!request.success) return fail(directory, 'invalid_task');
+
+  let output;
+  try {
+    output = await runPrompt(request.data, transport);
+  } catch {
+    return fail(directory, 'model_execution_failed');
+  }
+  return complete(directory, `mastra:${PROMPT_CALL_ID}`, 'model.completed',
+    { call_id: PROMPT_CALL_ID, usage: output.usage },
+    output,
+  );
+}
+
+export async function runManaged(
+  requestPath: string,
+  workspacePath: string,
+  taskMode: string,
+  transport?: BrokerTransport,
+): Promise<number> {
+  if (taskMode !== 'tool' && taskMode !== 'prompt') return 2;
   const request = requestSchema.safeParse(jsonOrUndefined(await readFile(requestPath, 'utf8')));
   if (!request.success) return 2;
 
@@ -51,7 +113,7 @@ async function main(): Promise<number> {
   const runDirectory = join(workspacePath, '.dxscale', 'runs', runHash);
   if (await published(join(runDirectory, 'result.json'))) return 2;
 
-  // The runner creates the run directory. Claim it before invoking the tool.
+  // The runner creates the run directory. Claim it before invoking the agent.
   try {
     await writeFile(join(runDirectory, 'mastra.started'), '', newFile);
   } catch (error) {
@@ -59,41 +121,19 @@ async function main(): Promise<number> {
     throw error;
   }
 
-  const task = taskSchema.safeParse(
-    typeof request.data.task === 'string' ? jsonOrUndefined(request.data.task) : undefined,
-  );
-  if (!task.success) {
-    await publishResult(runDirectory, { status: 'failed', cost_usd: 0, error_code: 'invalid_task' });
-    return 1;
-  }
-
-  let output;
-  try {
-    output = await runReverseText(task.data);
-  } catch {
-    await publishResult(runDirectory, {
-      status: 'failed', cost_usd: 0, error_code: 'tool_execution_failed',
-    });
-    return 1;
-  }
-
-  const event = {
-    schema_version: 1,
-    event_key: `mastra:${CALL_ID}`,
-    type: 'tool.completed',
-    payload: { tool: TOOL_NAME, call_id: CALL_ID },
-  };
-  await writeFile(join(runDirectory, 'events.jsonl'), JSON.stringify(event) + '\n', newFile);
-  await publishResult(runDirectory, {
-    status: 'completed',
-    cost_usd: 0,
-    result: { text: output.text, tool: TOOL_NAME },
-  });
-  return 0;
+  return taskMode === 'prompt'
+    ? executePromptTask(runDirectory, request.data, transport)
+    : executeToolTask(runDirectory, request.data.task);
 }
 
-try {
-  process.exitCode = await main();
-} catch {
-  process.exitCode = 2;
+if (import.meta.main) {
+  try {
+    process.exitCode = await runManaged(
+      process.env.DXSCALE_EXAMPLE_REQUEST ?? '/run/dxscale/request.json',
+      process.env.DXSCALE_EXAMPLE_WORKSPACE ?? '/workspace',
+      process.env.DXSCALE_EXAMPLE_TASK_MODE ?? 'tool',
+    );
+  } catch {
+    process.exitCode = 2;
+  }
 }

@@ -1,0 +1,17 @@
+{
+  "status": "completed",
+  "cost_usd": 0,
+  "result": {
+    "text": "Offline reply: Name a color.",
+    "usage": {
+      "input_tokens": 13,
+      "output_tokens": 28
+    },
+    "provenance": {
+      "run_id": "example-prompt-run",
+      "agent_version_id": "example-prompt-version",
+      "call_id": "prompt-1",
+      "image": "example.invalid/mastra-offline-prompt@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+    }
+  }
+}
