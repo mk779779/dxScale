@@ -305,3 +305,134 @@ def test_deploy_existing_agent_does_not_create_new_agent(tmp_path, monkeypatch):
 def test_manifest_rejects_invalid_limits(limits):
     with pytest.raises(ValueError):
         Manifest(schema_version=1, name="agent", image=IMAGE, limits=limits)
+
+
+def test_diagnose_checks_workspace_and_run_without_kubectl(monkeypatch):
+    def handle(request):
+        assert request.method == "GET"
+        if request.url.path == "/v1/console/overview":
+            return httpx.Response(200, json={"tenant": {"id": "workspace"}, "secret": "never-display"})
+        assert request.url.path == "/v1/runs/run-1"
+        return httpx.Response(200, json={
+            "run_id": "run-1", "status": "completed", "result": {"secret": "never-display"},
+        })
+
+    monkeypatch.setattr(subprocess, "run", lambda *_a, **_kw: pytest.fail("kubectl without context"))
+    result = invoke(monkeypatch, handle, ["diagnose", "--expected-workspace", "workspace", "--run-id", "run-1"])
+    assert result.exit_code == 0, result.output
+    assert [check["status"] for check in json.loads(result.stdout)["checks"]] == ["ok", "ok"]
+    assert "never-display" not in result.output
+
+
+@pytest.mark.parametrize(("status", "expected"), [(401, "unauthenticated"), (403, "forbidden"), (404, "wrong_endpoint")])
+def test_diagnose_auth_and_wrong_endpoint_do_not_echo_upstream(monkeypatch, status, expected):
+    response = httpx.Response(status, text="secret response", headers={"X-Request-ID": "secret header"})
+    result = invoke(monkeypatch, lambda _: response, ["diagnose"])
+    assert result.exit_code == 1
+    assert json.loads(result.stdout)["checks"][0]["status"] == expected
+    assert "secret" not in result.output
+
+
+def test_diagnose_never_looks_up_a_run_in_the_wrong_workspace(monkeypatch):
+    def handle(request):
+        assert request.url.path == "/v1/console/overview"
+        return httpx.Response(200, json={"tenant": {"id": "other"}})
+
+    result = invoke(monkeypatch, handle, ["diagnose", "--expected-workspace", "workspace", "--run-id", "run-1"])
+    assert result.exit_code == 1
+    assert json.loads(result.stdout)["checks"][0]["status"] == "workspace_mismatch"
+
+
+def test_diagnose_unreachable_engine_and_explicit_kubernetes_context(monkeypatch):
+    def handle(request):
+        raise httpx.ConnectError("hostname and credentials", request=request)
+
+    result = invoke(monkeypatch, handle, ["diagnose"])
+    assert result.exit_code == 1
+    assert json.loads(result.stdout)["checks"][0]["status"] == "unreachable"
+    assert "credentials" not in result.output
+    result = invoke(monkeypatch, lambda _: pytest.fail("invalid options"), ["diagnose", "--sandbox", "agents"])
+    assert result.exit_code == 2
+    assert "explicit --context" in result.output
+    result = invoke(monkeypatch, lambda _: pytest.fail("invalid context"), ["diagnose", "--context", " "])
+    assert result.exit_code == 2
+    assert "nonempty kubeconfig context" in result.output
+
+
+def test_deploy_unapproved_image_reports_only_known_remediation(tmp_path, monkeypatch):
+    manifest = tmp_path / "dxscale.yaml"
+    manifest.write_text(f"schema_version: 1\nname: analyst\nimage: {IMAGE}\nentrypoint: [python, -m, agent]\n")
+
+    def handle(request):
+        assert request.method == "POST"
+        assert request.url.path == "/v1/agents/agent-1/versions"
+        return httpx.Response(422, json={
+            "error": {"code": "unapproved_image", "message": "secret upstream detail"},
+        })
+
+    result = invoke(monkeypatch, handle, ["deploy", str(manifest), "--agent-id", "agent-1"])
+    assert result.exit_code == 1
+    assert "approve the exact image digest" in result.output
+    assert "secret upstream detail" not in result.output
+
+
+@pytest.mark.parametrize("matching_pod", [False, True])
+def test_diagnose_kubernetes_checks_rollout_and_only_the_authorized_job(monkeypatch, matching_pod):
+    calls = []
+    kubectl_secret = "synthetic-kubernetes-secret"
+    monkeypatch.setenv("DXSCALE_API_KEY", "synthetic-environment-workspace-key")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "synthetic-environment-provider-key")
+
+    def handle(request):
+        if request.url.path == "/v1/console/overview":
+            return httpx.Response(200, json={"tenant": {"id": "workspace"}})
+        assert request.url.path == "/v1/runs/run-1"
+        return httpx.Response(200, json={"run_id": "run-1", "status": "running"})
+
+    def waiting_pod(owner):
+        return {
+            "metadata": {"ownerReferences": [{"kind": "Job", "controller": True, "uid": owner}]},
+            "status": {"containerStatuses": [
+                {"state": {"waiting": {"reason": "ErrImagePull", "message": kubectl_secret}}},
+            ]},
+        }
+
+    def run(command, **kwargs):
+        calls.append(command)
+        assert command[:5] == ["kubectl", "--context=selected", command[2], "--request-timeout=8s", "get"]
+        assert kwargs["stderr"] == subprocess.DEVNULL
+        assert "DXSCALE_API_KEY" not in kwargs["env"] and "OPENROUTER_API_KEY" not in kwargs["env"]
+        if command[5] == "deployment":
+            assert command[2] == "--namespace=engine"
+            status = {"availableReplicas": 1, "replicas": 1, "observedGeneration": 3, "updatedReplicas": 1}
+            if command[6] == "review-dispatcher":
+                status["observedGeneration"] = 2
+            payload = {"metadata": {"generation": 3}, "spec": {}, "status": status}
+        elif command[5] == "job":
+            assert command[2] == "--namespace=agents"
+            # This name is also used by Jobs created before the CLI added diagnostics.
+            assert command[6] == "dxscale-bcc0207d2a0a0ed0d6d4d495b2c06c4555b3f592"
+            payload = {"metadata": {"uid": "job-123"}}
+        else:
+            assert command[2] == "--namespace=agents" and command[5:7] == [
+                "pods", "--selector=batch.kubernetes.io/controller-uid=job-123",
+            ]
+            payload = {"items": [waiting_pod("other-job")]}
+            if matching_pod:
+                payload["items"].append(waiting_pod("job-123"))
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(payload).encode())
+
+    monkeypatch.setattr(subprocess, "run", run)
+    result = invoke(monkeypatch, handle, [
+        "diagnose", "--run-id", "run-1", "--context", "selected",
+        "--namespace", "engine", "--release", "review", "--sandbox", "agents",
+    ])
+    assert result.exit_code == 1, result.output
+    checks = {check["check"]: check["status"] for check in json.loads(result.stdout)["checks"]}
+    assert checks == {
+        "engine": "ok", "run": "running", "kubernetes_api": "ok", "kubernetes_dispatcher": "not_ready",
+        "kubernetes_worker": "ok",
+        "kubernetes_run": "image_pull_failed" if matching_pod else "no_pull_failure_observed",
+    }
+    assert len(calls) == 5
+    assert kubectl_secret not in result.output

@@ -1,5 +1,6 @@
 """Versioned internal execution boundary; never include credentials in workflow inputs."""
 
+import hashlib
 import math
 from datetime import datetime
 from typing import Annotated, Any, Literal
@@ -15,6 +16,11 @@ MAX_RESULT_BYTES = 262144
 MAX_EVENT_STREAM_BYTES = 16 * 1024 * 1024
 MAX_EVENT_LINE_BYTES = 65536
 PLATFORM_EVENT_KEY_PREFIX = "platform:"
+
+
+def execution_identity(tenant_id: str, run_id: str) -> str:
+    """Return the stable name shared by execution resources and diagnostic lookups."""
+    return "dxscale-" + hashlib.sha256(f"{tenant_id}\0{run_id}".encode()).hexdigest()[:40]
 
 
 class Contract(BaseModel):

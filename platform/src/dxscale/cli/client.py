@@ -6,7 +6,9 @@ import httpx
 
 
 class APIError(Exception):
-    pass
+    def __init__(self, message: str, *, status_code: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code
 
 
 class Client:
@@ -33,9 +35,21 @@ class Client:
     @staticmethod
     def check(response: httpx.Response) -> None:
         if not response.is_success:
-            # Do not print server bodies: they can reflect keys, tasks or upstream secrets.
-            request_id = response.headers.get("x-request-id", "unavailable")
-            raise APIError(f"API returned HTTP {response.status_code} (request ID: {request_id})")
+            status = response.status_code
+            message = f"API returned HTTP {status}"
+            if status == 401:
+                message += ". Check the Engine URL and workspace API key."
+            elif status == 403:
+                message += ". Use a workspace key with the required role."
+            elif status == 422:
+                # Match one known error code. Other response fields may reflect credentials.
+                try:
+                    unapproved = response.json()["error"]["code"] == "unapproved_image"
+                except (ValueError, KeyError, TypeError):
+                    unapproved = False
+                if unapproved:
+                    message += ". Ask the cluster operator to approve the exact image digest."
+            raise APIError(message, status_code=status)
 
     def request(self, method: str, path: str, *, body=None, idempotency_key=None, params=None) -> Any:
         headers = {"Idempotency-Key": idempotency_key} if idempotency_key else {}

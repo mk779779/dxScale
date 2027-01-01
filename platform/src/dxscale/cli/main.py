@@ -1,5 +1,6 @@
 """dxScale's command line interface."""
 import json
+import subprocess
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated
@@ -12,7 +13,9 @@ from pydantic import ValidationError
 
 from .agent_check import check_agent
 from .client import APIError, Client
+from .diagnostics import finding, inspect_deployments, inspect_engine, inspect_job
 from .kubernetes import cluster
+from .kubernetes import name as kubernetes_name
 from .manifest import Manifest
 from .source import build
 
@@ -153,6 +156,52 @@ def status(ctx: typer.Context, run_id: str):
     """Read current run state and terminal result."""
     with connection(ctx) as client:
         emit(client.request("GET", f"v1/runs/{resource_id(run_id)}"))
+
+
+@app.command()
+def diagnose(
+    ctx: typer.Context,
+    run_id: Annotated[str | None, typer.Option(help="Inspect an existing run in this workspace")] = None,
+    expected_workspace: Annotated[str | None, typer.Option(help="Expected workspace ID from the console")] = None,
+    context: Annotated[str | None, typer.Option(help="Explicit kubeconfig context for Kubernetes checks")] = None,
+    namespace: Annotated[str | None, typer.Option(help="Engine namespace, defaults to dxscale")] = None,
+    release: Annotated[str | None, typer.Option(help="Helm release, defaults to dxscale")] = None,
+    sandbox: Annotated[str | None, typer.Option(help="Sandbox namespace for the selected run's Job")] = None,
+):
+    """Check the Engine and optionally a run and Helm workloads using read-only requests."""
+    if context is not None and not context.strip():
+        raise typer.BadParameter("Choose a nonempty kubeconfig context")
+    if context is None and any(value is not None for value in (namespace, release, sandbox)):
+        raise typer.BadParameter("Kubernetes checks require an explicit --context")
+    if sandbox is not None and run_id is None:
+        raise typer.BadParameter("Sandbox checks require --run-id")
+    namespace = kubernetes_name(namespace if namespace is not None else "dxscale")
+    release = kubernetes_name(release if release is not None else "dxscale")
+    sandbox = kubernetes_name(sandbox) if sandbox is not None else None
+    run_id = resource_id(run_id) if run_id is not None else None
+    expected_workspace = resource_id(expected_workspace) if expected_workspace is not None else None
+
+    tenant_id = None
+    try:
+        with Client(**ctx.obj, timeout=8) as client:
+            checks, tenant_id = inspect_engine(client, expected_workspace, run_id)
+    except (APIError, ValueError, httpx.InvalidURL):
+        checks = [finding("engine", "invalid_configuration", "Set a valid Engine URL and workspace API key.")]
+    if context is not None:
+        try:
+            checks.extend(inspect_deployments(context, namespace, release))
+            if sandbox is not None and tenant_id is not None and run_id is not None:
+                checks.append(inspect_job(context, sandbox, tenant_id, run_id))
+        except FileNotFoundError:
+            checks.append(finding("kubernetes", "unavailable", "Install kubectl to check the selected cluster."))
+        except (subprocess.SubprocessError, OSError, KeyError, ValueError, TypeError):
+            checks.append(finding(
+                "kubernetes", "unavailable", "Verify the context, namespace, and read permissions with your operator.",
+            ))
+    emit({"checks": checks})
+    normal = {"ok", "queued", "running", "no_pull_failure_observed", "not_observed"}
+    if any(check["status"] not in normal for check in checks):
+        raise typer.Exit(1)
 
 
 @app.command()

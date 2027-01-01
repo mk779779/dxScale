@@ -2,21 +2,17 @@
 
 import asyncio
 import fcntl
-import hashlib
 import json
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from dxscale.contracts.execution import RunReference
+from dxscale.contracts.execution import execution_identity as identity
 
 
 class RecoveryRequired(RuntimeError):
     pass
-
-
-def identity(tenant_id: str, run_id: str) -> str:
-    return "dxscale-" + hashlib.sha256(f"{tenant_id}\0{run_id}".encode()).hexdigest()[:40]
 
 
 def atomic_json(path: Path, value: dict) -> None:
