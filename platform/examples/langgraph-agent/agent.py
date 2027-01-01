@@ -67,7 +67,6 @@ def check_openrouter(key: str, model: str) -> dict:
         headers={"Authorization": f"Bearer {key}"},
         json={
             "model": model, "max_tokens": 256, "usage": {"include": True},
-            "reasoning": {"enabled": False},
             "provider": {"allow_fallbacks": False},
             "messages": [{"role": "user", "content": "Reply with the word OK."}],
         },
